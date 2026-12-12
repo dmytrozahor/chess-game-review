@@ -25,10 +25,10 @@ for (let r = 0; r < 8; r++) {
     const bg = hl ? (light ? '#f5f682' : '#b9ca43') : light ? '#ebecd0' : '#739552';
     const p = c.get(sq);
     const coordColor = light ? '#739552' : '#ebecd0';
-    squares += `<div class="sq" style="background:${bg}">` +
+    squares += `<div class="sq" data-sq="${files.indexOf(file) + 1}${rank}" style="background:${bg}">` +
       (f === 0 ? `<span class="rk" style="color:${coordColor}">${rank}</span>` : '') +
       (r === 7 ? `<span class="fl" style="color:${coordColor}">${file}</span>` : '') +
-      (p ? `<span class="pc ${p.color}">${GLYPH[p.type]}</span>` : '') + '</div>';
+      (p ? `<span class="pc ${p.color} piece ${p.color}${p.type} square-${files.indexOf(file) + 1}${rank}">${GLYPH[p.type]}</span>` : '') + '</div>';
   }
 }
 let rows = '';

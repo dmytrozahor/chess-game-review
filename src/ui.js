@@ -377,6 +377,34 @@
     if (board && board.classList.contains('flipped')) return true;
     return /[?&]flip=true/.test(location.search);
   }
+  // Position on chess.com's board, read from its piece elements (class "piece wp square-52" = white pawn on e2).
+  const placeOf = (fen) => fen.split(' ')[0];
+  function boardPlacement(board) {
+    if (!board) return null;
+    const pcs = board.querySelectorAll('.piece');
+    if (!pcs.length) return null;
+    const g = Array.from({ length: 8 }, () => new Array(8).fill(null));
+    let wk = 0, bk = 0;
+    for (const el of pcs) {
+      if (el.classList.contains('dragging')) return null;
+      let t = null, sq = null;
+      for (const c of el.classList) { if (/^[wb][pnbrqk]$/.test(c)) t = c; else if (/^square-[1-8][1-8]$/.test(c)) sq = c; }
+      if (!t || !sq) continue;
+      const f = +sq[7] - 1, r = +sq[8];
+      g[8 - r][f] = t[0] === 'w' ? t[1].toUpperCase() : t[1];
+      if (t === 'wk') wk++; if (t === 'bk') bk++;
+    }
+    if (wk !== 1 || bk !== 1) return null;
+    return g.map((row) => row.map((x) => x || '1').join('').replace(/1+/g, (m) => String(m.length))).join('/');
+  }
+  function guessFen(placement, turn) {
+    const at = (sq) => { const rows = placement.split('/').map((r) => r.replace(/\d/g, (d) => '.'.repeat(+d))); return rows[8 - +sq[1]]['abcdefgh'.indexOf(sq[0])]; };
+    let cr = '';
+    if (at('e1') === 'K') { if (at('h1') === 'R') cr += 'K'; if (at('a1') === 'R') cr += 'Q'; }
+    if (at('e8') === 'k') { if (at('h8') === 'r') cr += 'k'; if (at('a8') === 'r') cr += 'q'; }
+    return `${placement} ${turn} ${cr || '-'} - 0 1`;
+  }
+
   function findMoveList() {
     return $('wc-simple-move-list') || $('.analysis-view-movelist') || $('#move-list') || $('.move-list-wrapper') || $('.move-list') || $('[class*="move-list"]');
   }
@@ -578,23 +606,45 @@
         ${flagged.length ? `<div class="chips" style="margin-top:4px">${flagged.map((m) => `<span class="chip" data-ply="${m.ply}">${icon(m.cls)}${m.moveNo}${m.color === 'w' ? '.' : '…'}${esc(m.san)} <span class="muted">${m.timeFlag === 'fast' ? 'played in ' + m.spent.toFixed(1) + 's' : m.clock.toFixed(0) + 's left'}</span></span>`).join('')}</div>` : '<div class="muted">No mistakes made in time trouble or on fast moves.</div>'}`;
     }
     function moveCard(ply) {
-      if (ply == null || ply < 0 || !st.moves[ply]) return `<div class="card muted">Select a move on the board (or a key moment) to see its review.</div>`;
+      if (st.varPos) return varCard(st.varPos);
+      if (ply == null || ply < 0 || !st.moves[ply]) return `<div class="card muted">Select a move on the board (or a key moment) to see its review. Moves you try on the board are analysed too.</div>`;
       const m = st.moves[ply];
       if (!m.cls) return `<div class="card muted">${m.moveNo}${m.color === 'w' ? '.' : '…'} ${esc(m.san)} — not analysed yet.</div>`;
+      return cardFor(m, { ply });
+    }
+    function cardFor(m, o) {
       const meta = FGR.META[m.cls];
       const wpov = (cp) => FGR.fmtCp(m.color === 'w' ? cp : -cp);
-      const alts = m.alts.map((a) => `<tr><td class="pv">${esc(a.san)}${a.uci === m.uci ? ' <span class="muted">(played)</span>' : ''}</td><td>${wpov(a.cp)}</td><td class="pv" style="text-align:left">${esc(a.pv.slice(1, 6).join(' '))}</td></tr>`).join('');
+      const alts = m.alts.map((a) => `<tr><td class="pv">${esc(a.san)}${a.uci === m.uci ? ` <span class="muted">(${o.variation ? 'yours' : 'played'})</span>` : ''}</td><td>${wpov(a.cp)}</td><td class="pv" style="text-align:left">${esc(a.pv.slice(1, 6).join(' '))}</td></tr>`).join('');
       const bad = ['inaccuracy', 'mistake', 'miss', 'blunder'].includes(m.cls);
-      return `<div class="card">
+      return `<div class="card"${o.variation ? ' style="box-shadow:inset 3px 0 0 #5c8bb0"' : ''}>
+        ${o.variation ? `<div class="muted" style="margin-bottom:2px">Your variation${o.depthNote ? ' · ' + o.depthNote : ''}</div>` : ''}
         <div class="t">${icon(m.cls)}<span style="color:${meta.c}">${m.moveNo}${m.color === 'w' ? '.' : '…'} ${esc(m.san)} is ${VERDICT[m.cls]}</span></div>
         <div style="margin:4px 0">${esc(m.reason)}</div>
         <div class="muted">Eval ${wpov(m.bestCp)} → ${wpov(m.afterCp)} · Win% ${m.winBest.toFixed(0)} → ${m.winAfter.toFixed(0)}${m.loss > 0.05 ? ` (−${m.loss.toFixed(1)})` : ''} · depth ${m.depth || '?'}
           ${m.clock != null ? ` · clock ${fmtClock(m.clock)}${m.spent != null ? `, spent ${m.spent.toFixed(1)}s` : ''}` : ''}${m.timeFlag ? ` <b class="warn">${m.timeFlag === 'fast' ? 'fast move' : 'time trouble'}</b>` : ''}</div>
-        ${!m.isTop && m.bestSan ? `<div style="margin-top:4px">${bad ? 'Best was' : 'Engine prefers'} <b>${esc(m.bestSan)}</b> <span class="pv muted">${esc(m.bestPv.join(' '))}</span></div>` : ''}
-        ${m.reply && !m.isTop && bad ? `<div class="muted">Opponent's best reply now: <span class="pv">${esc(m.reply.san)}</span></div>` : ''}
+        ${!m.isTop && m.bestSan ? `<div style="margin-top:4px">${bad ? 'Best was' : 'Engine prefers'} <b>${esc(m.bestSan)}</b> <span class="pv muted">${esc(m.bestPv.slice(1).join(' '))}</span></div>` : ''}
+        ${m.reply ? `<div class="muted">${bad && !m.isTop ? "Opponent's best reply now" : 'Best reply'}: <span class="pv">${esc(m.reply.san)}</span></div>` : ''}
         <table style="margin-top:4px"><tbody>${alts}</tbody></table>
-        ${ply !== st.boardPly ? `<div style="margin-top:4px"><a href="#" data-goto="${ply}">Show this move on the board ↗</a></div>` : ''}
+        ${o.variation && o.played ? `<div class="muted" style="margin-top:4px">In the game: ${esc(o.played)}</div>` : ''}
+        ${!o.variation && o.ply !== st.boardPly ? `<div style="margin-top:4px"><a href="#" data-goto="${o.ply}">Show this move on the board ↗</a></div>` : ''}
       </div>`;
+    }
+    function varCard(v) {
+      if (v.state !== 'done') return `<div class="card muted" style="box-shadow:inset 3px 0 0 #5c8bb0">Your variation${v.move ? ` · ${esc(v.move.san)}` : ''} — analysing…</div>`;
+      if (v.error) return `<div class="card warn">Could not analyse this position: ${esc(v.error)}</div>`;
+      if (v.res && v.res.cls) {
+        const k = v.prevFen ? st.fens.indexOf(v.prevFen) : -1;
+        const played = k >= 0 && st.moves[k] ? `${st.moves[k].moveNo}${st.moves[k].color === 'w' ? '.' : '…'} ${st.moves[k].san} (${FGR.META[st.moves[k].cls] ? FGR.META[st.moves[k].cls].label.toLowerCase() : 'not analysed'})` : '';
+        return cardFor(v.res, { variation: true, played });
+      }
+      // position reached without a known move (e.g. after a jump): show its evaluation and best line
+      const a = v.after; const turn = v.fen.split(' ')[1];
+      const e = FGR.evalOf(a); const w = e == null ? null : turn === 'w' ? e : -e;
+      const lines = (a && a.lines) || [];
+      return `<div class="card" style="box-shadow:inset 3px 0 0 #5c8bb0"><div class="muted">Your variation · position</div>
+        <div class="t">Eval ${FGR.fmtCp(w)}</div>
+        <table style="margin-top:4px"><tbody>${lines.map((l) => { const san = FGR.pvToSan(Chess, v.fen, l.pv, 6); return `<tr><td class="pv">${esc(san[0] || '')}</td><td>${FGR.fmtCp(turn === 'w' ? l.cp : -l.cp)}</td><td class="pv" style="text-align:left">${esc(san.slice(1).join(' '))}</td></tr>`; }).join('')}</tbody></table></div>`;
     }
     function movesTab(ply) {
       let h = '<div class="mv">';
@@ -665,8 +715,10 @@
         const left = r.left >= 26 ? r.left - 22 : r.right + 6;
         Object.assign(bar.style, { left: left + 'px', top: r.top + 'px', height: r.height + 'px' });
         const k = ply == null ? 0 : ply + 1;
-        const e = FGR.evalOf(st.an[k]);
-        const wcp = e == null ? null : k % 2 === 0 ? e : -e;
+        const vp = st.varPos && st.varPos.state === 'done' ? st.varPos : null;
+        const e = vp ? FGR.evalOf(vp.after) : st.varPos ? null : FGR.evalOf(st.an[k]);
+        const whiteToMove = vp ? vp.fen.split(' ')[1] === 'w' : k % 2 === 0;
+        const wcp = e == null ? null : whiteToMove ? e : -e;
         const wp = wcp == null ? 50 : FGR.winPct(wcp);
         const i = bar.querySelector('i'), b = bar.querySelector('b');
         // The white block always measures White's Win% and grows from White's side of the board.
@@ -682,8 +734,11 @@
       // svg
       if (!overlay) { overlay = document.createElementNS('http://www.w3.org/2000/svg', 'svg'); overlay.id = 'fgr-overlay'; overlay.setAttribute('viewBox', '0 0 800 800'); document.body.appendChild(overlay); }
       Object.assign(overlay.style, { left: r.left + 'px', top: r.top + 'px', width: r.width + 'px', height: r.height + 'px' });
-      const m = ply != null && ply >= 0 ? st.moves[ply] : null;
+      let m = st.varPos ? (st.varPos.state === 'done' ? st.varPos.res : null) : ply != null && ply >= 0 ? st.moves[ply] : null;
       let svg = '';
+      if (st.varPos && st.varPos.state === 'done' && !m && st.varPos.after && st.varPos.after.lines && st.varPos.after.lines[0] && S.arrows) {
+        const u = st.varPos.after.lines[0].uci; svg += arrow(u.slice(0, 2), u.slice(2, 4), flipped, '#81b64c');
+      }
       if (m && m.cls) {
         const meta = FGR.META[m.cls];
         if (S.arrows && m.bestUci && !m.isTop && m.cls !== 'book') svg += arrow(m.bestUci.slice(0, 2), m.bestUci.slice(2, 4), flipped, '#81b64c');
@@ -694,6 +749,76 @@
       overlay.innerHTML = svg;
     }
 
+    const varHist = [];
+    const varCache = new Map();
+    let ienginePromise = null;
+    const iengine = () => (ienginePromise = ienginePromise || createTransport().then((tr) => new Engine(tr)));
+    function trackPosition(pl, ply) {
+      const k = ply == null ? null : ply + 1;
+      if (k != null && k >= 0 && st.fens[k] && placeOf(st.fens[k]) === pl) {
+        st.lastFen = st.fens[k];
+        if (st.varPos) { st.varPos = null; render(true); }
+        return;
+      }
+      if (st.varPos && st.varPos.placement === pl) return;
+      if (!st.varPos) {
+        const mk = st.fens.findIndex((f) => placeOf(f) === pl);
+        if (mk >= 0 && (k == null || k < 0)) { st.lastFen = st.fens[mk]; if (st.boardPly !== mk - 1) { st.boardPly = mk - 1; render(true); } return; }
+      }
+      let entry = varHist.find((v) => v.placement === pl);
+      if (!entry) {
+        const starts = [st.varPos && st.varPos.fen, st.lastFen, ...varHist.map((v) => v.fen), ...st.fens].filter(Boolean);
+        for (const from of [...new Set(starts)]) {
+          const c = new Chess(from);
+          for (const mv of c.moves({ verbose: true })) {
+            c.move(mv);
+            if (placeOf(c.fen()) === pl) { entry = { placement: pl, fen: c.fen(), prevFen: from, move: mv }; }
+            c.undo();
+            if (entry) break;
+          }
+          if (entry) break;
+        }
+        if (!entry) {
+          const base = (st.varPos && st.varPos.fen) || st.lastFen || st.fens[0];
+          entry = { placement: pl, fen: guessFen(pl, base.split(' ')[1] === 'w' ? 'b' : 'w'), prevFen: null, move: null };
+        }
+        varHist.push(entry);
+      }
+      st.varPos = entry;
+      log('variation', entry.move ? entry.move.san : '(position)', entry.fen);
+      render(true);
+      analyseVariation(entry);
+    }
+    async function analyseVariation(v) {
+      if (v.state) return;
+      v.state = 'running';
+      const d = Math.min(depth(), 18);
+      const anOf = async (fen) => {
+        const k = st.fens.indexOf(fen);
+        if (k >= 0 && st.an[k]) return st.an[k];
+        if (varCache.has(fen)) return varCache.get(fen);
+        const c = new Chess(fen);
+        let a;
+        if (c.in_checkmate()) a = { terminal: 'mate' };
+        else if (c.in_stalemate() || c.insufficient_material()) a = { terminal: 'draw' };
+        else { const r = await (await iengine()).analyse(fen, d, 3); a = { depth: r.depth, lines: r.lines.map((l) => ({ uci: l.uci, cp: l.cp, pv: l.pv.slice(0, 10) })) }; }
+        varCache.set(fen, a);
+        return a;
+      };
+      try {
+        const before = v.prevFen ? await anOf(v.prevFen) : null;
+        v.after = await anOf(v.fen);
+        if (v.move && before) {
+          const c = new Chess(v.prevFen); const legal = c.moves().length;
+          const mv = v.move;
+          const pl = { ply: 0, color: mv.color, san: mv.san, uci: mv.from + mv.to + (mv.promotion || ''), from: mv.from, to: mv.to, piece: mv.piece,
+            captured: mv.captured || null, promotion: mv.promotion || null, flags: mv.flags, fenBefore: v.prevFen, fenAfter: v.fen, legalCount: legal, moveNo: +v.prevFen.split(' ')[5] };
+          v.res = FGR.classifyGame(Chess, { plies: [pl] }, [before, v.after], thresholds(), null)[0];
+        }
+      } catch (e) { v.error = e.message; console.error('[fgr] variation', e); }
+      v.state = 'done';
+      if (st.varPos === v) render(true);
+    }
     function startTracking() {
       const iv = setInterval(() => tick(), 350);
       const tick = () => {
@@ -701,6 +826,10 @@
         const ply = currentPly(moveNodes());
         if (ply !== st.boardPly) { st.boardPly = ply; if (st.cursor === ply) st.cursor = null; if (st.cursor == null || !S.jumpBoard) st.cursor = null; render(true); }
         else { paintBadges(); paintOverlay(); }
+        // positions tried on the board (variations): read the board, work out the move, analyse it
+        const pl = boardPlacement(findBoard());
+        if (pl && pl === st.lastPl) trackPosition(pl, st.boardPly); // act only once the board is stable for one tick
+        st.lastPl = pl;
       };
       window.addEventListener('resize', () => paintOverlay());
       window.addEventListener('scroll', () => paintOverlay(), true);

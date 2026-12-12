@@ -5,6 +5,7 @@ A Chrome extension that reviews your **finished** chess.com games with a local S
 Everything runs in your browser. The extension reads only the page and chess.com's public [Published-Data API](https://www.chess.com/news/view/published-data-api).
 
 <p align="center"><img src="docs/img/game-review.png" alt="A blunder explained: best-move arrow, the opponent's winning reply, badges in the move list, accuracy and eval graph" width="900"></p>
+<p align="center"><img src="docs/img/variation.png" alt="Trying your own move: the variation 17. Qe7 is analysed as a blunder that hangs the queen" width="900"></p>
 <p align="center"><img src="docs/img/brilliant.png" alt="A brilliant queen sacrifice found by the review" width="900"></p>
 <p align="center"><sub>Screenshots from a test run of a real game on a stand-in for chess.com's analysis page (the board and move list are mock-ups). The opponent's name is a placeholder.</sub></p>
 
@@ -18,6 +19,7 @@ Everything runs in your browser. The extension reads only the page and chess.com
 - **Eval bar** next to the board and an **eval graph** with coloured dots; click the graph to jump to a move
 - **Move card** that follows the move selected on the board: classification, eval before → after, Win% lost, best move with its line, the top 3 engine alternatives, and a one-line reason ("Hangs the knight on f5", "Misses mate in 3", "Only move that holds the balance")
 - **Arrows** on the board: the best move, and for mistakes the opponent's strongest reply
+- **Your own moves are analysed too**: play an alternative move on the analysis board and it gets its own classification, explanation, best line, arrows and eval bar, next to what was played in the game. You can keep going for several moves
 - **Navigation**: previous/next mistake (optionally only your own), key moments (biggest Win% swings)
 - **Time**: time spent per move from the clock data; mistakes made with under 30 s left or after very fast moves are flagged
 - **Export**: annotated PGN (classification, eval and best move as comments) to the clipboard or as a file
