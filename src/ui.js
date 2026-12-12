@@ -233,7 +233,10 @@
   #fgr-evalbar{position:fixed;z-index:2147482999;width:16px;border-radius:3px;overflow:hidden;background:#403d39;pointer-events:none;box-shadow:0 0 0 1px rgba(0,0,0,.4)}
   #fgr-evalbar i{position:absolute;left:0;right:0;bottom:0;background:#f0f0f0;transition:height .25s}
   #fgr-evalbar b{position:absolute;left:0;right:0;font:700 8px/1 system-ui;text-align:center;color:#888}
-  #fgr-overlay{position:fixed;z-index:2147482998;pointer-events:none}`;
+  #fgr-overlay{position:fixed;z-index:2147482998;pointer-events:none}
+  #fgr-pill{position:fixed;right:16px;bottom:16px;z-index:2147483000;display:flex;gap:8px;align-items:center;max-width:440px;background:#262421;color:#e8e6e3;font:13px/1.4 system-ui,sans-serif;padding:8px 12px;border-radius:20px;box-shadow:0 6px 20px rgba(0,0,0,.5)}
+  #fgr-pill b{color:#81b64c;white-space:nowrap}
+  #fgr-pill button{background:#3a3835;color:#eee;border:0;border-radius:12px;padding:3px 9px;cursor:pointer}`;
   function injectCss() { if ($('#fgr-css')) return; const s = document.createElement('style'); s.id = 'fgr-css'; s.textContent = CSS; document.head.appendChild(s); }
   const VERDICT = { brilliant: 'brilliant', great: 'a great move', best: 'best', excellent: 'excellent', good: 'good', book: 'a book move', inaccuracy: 'an inaccuracy', mistake: 'a mistake', miss: 'a miss', blunder: 'a blunder' };
   const icon = (cls, title) => (cls ? `<span class="ic" style="background:${FGR.META[cls].c}" title="${esc(title || FGR.META[cls].label)}">${FGR.META[cls].sym}</span>` : '');
@@ -327,12 +330,32 @@
   route();
   setInterval(route, 1000);
 
+  // Candidate usernames for the archive lookup. The lookup itself matches on the game id, so an extra name only costs a request.
   function pageUsernames() {
     const out = new Set();
-    document.querySelectorAll('[data-test-element="user-tagline-username"], .user-username-component, .cc-user-username-component, .user-tagline-username').forEach((el) => {
-      const t = (el.textContent || '').trim(); if (/^[A-Za-z0-9_-]{2,30}$/.test(t)) out.add(t.toLowerCase());
-    });
+    const add = (t) => { t = (t || '').trim().replace(/^@/, ''); if (/^[A-Za-z0-9_-]{3,25}$/.test(t)) out.add(t.toLowerCase()); };
+    new URLSearchParams(location.search).getAll('username').forEach(add);
+    document.querySelectorAll('[data-test-element="user-tagline-username"], .user-username-component, .cc-user-username-component, .user-tagline-username, [class*="player"] [class*="username"]').forEach((el) => add(el.textContent));
+    document.querySelectorAll('#board-layout-player-top a[href*="/member/"], #board-layout-player-bottom a[href*="/member/"], [class*="player"] a[href*="/member/"]').forEach((a) => add(decodeURIComponent((a.getAttribute('href').match(/\/member\/([^/?#]+)/) || [])[1] || '')));
+    const t = document.title.match(/^\s*([A-Za-z0-9_-]{3,25})\s+(?:vs\.?|-)\s+([A-Za-z0-9_-]{3,25})\b/i);
+    if (t) { add(t[1]); add(t[2]); }
     return [...out];
+  }
+  // True only once the page itself shows a final result (read-only check), so nothing ever appears during play.
+  function pageShowsResult() {
+    const ml = findMoveList();
+    const txt = ((ml && ml.parentElement ? ml.parentElement.innerText : '') || '').slice(-400);
+    return /(^|\s)(1-0|0-1|1\/2-1\/2|½-½)(\s|$)/.test(txt) || !!document.querySelector('.game-over-modal-content, [class*="game-over-modal"], .board-modal-header-component');
+  }
+  function pill(text, onRetry) {
+    injectCss();
+    let el = document.getElementById('fgr-pill');
+    if (!text) { if (el) el.remove(); return; }
+    if (!el) { el = document.createElement('div'); el.id = 'fgr-pill'; document.body.appendChild(el); }
+    el.innerHTML = `<b>★ Free Game Review</b> <span>${esc(text)}</span>${onRetry ? ' <button>Retry now</button>' : ''}<button title="Hide">✕</button>`;
+    const [retry, hide] = el.querySelectorAll('button').length === 2 ? el.querySelectorAll('button') : [null, el.querySelector('button')];
+    if (retry) retry.onclick = onRetry;
+    hide.onclick = () => el.remove();
   }
 
   // ---- chess.com DOM adapters (read-only) ----
@@ -372,6 +395,7 @@
     return nodes ? -1 : null;
   }
 
+  gamePage.attempts = {};
   async function gamePage(kind, id, isAnalysis, myGen) {
     let overlay = null, bar = null;
     const fmtClock = (x) => `${Math.floor(x / 60)}:${String(Math.floor(x % 60)).padStart(2, '0')}`;
@@ -389,7 +413,7 @@
     // ---- 1. Fair-play gate + game data ----
     let g = null;
     try {
-      const users = [...new Set([S.me && S.me.toLowerCase(), ...pageUsernames()].filter(Boolean))];
+      const users = [...new Set([...pageUsernames(), S.me && S.me.toLowerCase()].filter(Boolean))];
       if (!users.length) { st.error = 'Set your chess.com username in Settings (or open a game where the player names are visible).'; }
       else g = await findFinishedGame(id, users, setStatus, 6);
       if (!g && !st.error) st.error = 'This game is not in the public archive of ' + users.join(' / ') + ' (last 6 months). Only finished games can be reviewed — the review stays off.';
@@ -414,7 +438,17 @@
     }
     if (!alive(myGen)) return;
     if (!root) {
-      if (!st.game) { log('not a confirmed finished game — staying off:', st.error); return; }
+      if (!st.game) {
+        // Not (yet) in the public archive. chess.com publishes finished games within seconds to minutes,
+        // so keep looking quietly; show a status pill only once the page itself shows the result.
+        log('not a confirmed finished game yet:', st.error);
+        const attempt = (gamePage.attempts[id] = (gamePage.attempts[id] || 0) + 1);
+        const retry = () => { pill(null); Object.keys(monthGames).forEach((k) => delete monthGames[k]); if (alive(myGen)) gamePage(kind, id, isAnalysis, myGen).catch((e) => console.error('[fgr]', e)); };
+        if (pageShowsResult()) pill(attempt < 20 ? 'Waiting for chess.com to publish this game in the public archive…' : st.error, retry);
+        if (attempt < 20) setTimeout(() => { if (alive(myGen)) retry(); }, attempt < 4 ? 15000 : 45000);
+        return;
+      }
+      pill(null);
       root = makePanel('★ Free Game Review'); body = root.querySelector('.body');
     }
     root.querySelector('[data-a=close]').onclick = () => { st.stop = true; root.remove(); cleanupOverlay(); };
