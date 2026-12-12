@@ -204,7 +204,7 @@
   #fgr .tabs button{flex:1;padding:6px 0;background:none;border:0;border-bottom:2px solid transparent;color:#bbb;cursor:pointer;font-weight:600}
   #fgr .tabs button.on{color:#fff;border-bottom-color:#81b64c}
   #fgr table{width:100%;border-collapse:collapse;font-variant-numeric:tabular-nums;font-size:12px;line-height:1.35}
-  #fgr.wide{width:470px}
+  #fgr.wide{width:500px}
   #fgr td,#fgr th{white-space:nowrap}
   #fgr td:first-child{white-space:normal;max-width:150px}
   #fgr th{font-size:11px;font-weight:600;opacity:.7;text-align:right;padding:3px 4px}
@@ -213,6 +213,7 @@
   #fgr h4{margin:12px 0 4px;font-size:12px;opacity:.85}
   #fgr a{color:#8fd3ff}
   #fgr select,#fgr input{background:#1f1e1c;color:#eee;border:1px solid #444;border-radius:5px;padding:4px}
+  #fgr input[type=date]{width:118px}
   #fgr .acc{display:grid;grid-template-columns:1fr 1fr;gap:8px;margin-bottom:8px}
   #fgr .acc div{background:#1f1e1c;border-radius:8px;padding:8px;text-align:center}
   #fgr .acc strong{display:block;font-size:24px;color:#fff}
@@ -750,7 +751,7 @@
     root.classList.add('wide');
     const body = root.querySelector('.body');
     const ukey = user.toLowerCase();
-    const st = { running: false, stop: false, status: '', gran: 'month', tc: 'all', color: 'all', from: '', to: '', recs: [], view: 'periods' };
+    const st = { running: false, stop: false, status: '', gran: 'month', tc: 'all', color: 'all', from: '', to: '', recs: [], ptab: 'account', period: null, onlyB: false, acctTc: null };
     root.querySelector('[data-a=close]').onclick = () => { st.stop = true; root.remove(); };
     const setStatus = (s) => { st.status = s; const el = body.querySelector('.status'); if (el) el.textContent = s; log(s); };
     const recKey = (uuid) => `b:${ukey}:${uuid}`;
@@ -766,6 +767,7 @@
       return {
         uuid: g.uuid, id: (g.url || '').split('/').pop(), live: /\/live\//.test(g.url || ''), e: g.end_time, tc: g.time_class, c: me, res: resultOf(g, me),
         op: (g.eco || '').split('/').pop().replace(/-/g, ' ').replace(/\s+\d+\..*$/, '').slice(0, 60), opp: (me === 'w' ? g.black : g.white).username,
+        vr: (me === 'w' ? g.black : g.white).rating, mr: (me === 'w' ? g.white : g.black).rating,
         acc: sum.acc[me], oacc: sum.acc[me === 'w' ? 'b' : 'w'], pacc: sum.phaseAcc[me], mode: modeKey(), thr: thrKey(),
         cls: FGR.encodeClasses(moves), san: moves.map((m) => m.san).join(' '), loss: moves.map((m) => Math.round((m.loss || 0) * 10)),
         clk: moves.map((m) => (m.clock == null ? -1 : Math.round(m.clock))), ph: moves.map((m) => (m.phase || 'm')[0]).join(''),
@@ -879,64 +881,215 @@
       return a;
     }
     const per = (a, c) => (a.games ? (a[c] / a.games).toFixed(2) : '–');
-    function render(partial) {
-      if (!document.body.contains(root)) return;
-      const rows = filtered();
-      const scroll = body.scrollTop;
+    // ---- account data (public API only), cached per month in IndexedDB ----
+    const hist = { games: null, loading: false, player: null, stats: null, err: '' };
+    const RESMAP = { win: 'W', agreed: 'D', repetition: 'D', stalemate: 'D', insufficient: 'D', '50move': 'D', timevsinsufficient: 'D' };
+    const gameMeta = (g) => {
+      const me = g.white.username.toLowerCase() === ukey ? 'w' : 'b';
+      const mine = me === 'w' ? g.white : g.black, opp = me === 'w' ? g.black : g.white;
+      return { e: g.end_time, tc: g.time_class, rules: g.rules, c: me, res: RESMAP[mine.result] || 'L', how: mine.result === 'win' ? opp.result : mine.result,
+        mr: mine.rating, vr: opp.rating, vs: opp.username, op: (g.eco || '').split('/').pop().replace(/-/g, ' ').replace(/\s+\d+\..*$/, '').slice(0, 60),
+        id: (g.url || '').split('/').pop(), live: /\/live\//.test(g.url || ''), n: Math.ceil(((g.pgn || '').match(/\d+\.(?!\.)/g) || []).length) };
+    };
+    async function loadAccount() {
+      if (hist.loading) return;
+      hist.loading = true; render(true);
+      try {
+        const [player, stats] = await Promise.all([getJSON(`https://api.chess.com/pub/player/${encodeURIComponent(ukey)}`), getJSON(`https://api.chess.com/pub/player/${encodeURIComponent(ukey)}/stats`).catch(() => null)]);
+        hist.player = player; hist.stats = stats; render(true);
+        const months = await archiveMonths(ukey);
+        const nowKey = months[months.length - 1];
+        const out = [];
+        for (let i = months.length - 1; i >= 0; i--) {
+          const k = `h:${ukey}:${months[i].split('/').slice(-2).join('-')}`;
+          let list = months[i] !== nowKey ? await idb.get(k) : null;
+          if (!list) { list = (await gamesOfMonth(months[i])).filter((g) => g.end_time).map(gameMeta); await idb.set(k, list); await sleep(80); }
+          out.push(...list);
+          if (i % 4 === 0) { hist.games = out.slice(); render(true); }
+        }
+        hist.games = out.sort((a, b) => a.e - b.e);
+      } catch (e) { hist.err = e.message; }
+      hist.loading = false; render(true);
+    }
+    const fmtDate = (ts) => new Date(ts * 1000).toLocaleDateString(undefined, { year: 'numeric', month: 'short', day: 'numeric' });
+    const gameUrl = (g) => `https://www.chess.com/game/${g.live ? 'live' : 'daily'}/${g.id}`;
+    const pct = (a, b) => (b ? Math.round((100 * a) / b) : 0);
+    const per100 = (a, b) => (b ? ((100 * a) / b).toFixed(1) : '–');
+    const flag = (cc) => (cc && /^[A-Z]{2}$/.test(cc) ? String.fromCodePoint(...[...cc].map((ch) => 0x1f1a5 + ch.charCodeAt(0))) : '');
+    const ago = (ts) => { const d = Date.now() / 1000 - ts; return d < 3600 ? Math.max(1, Math.round(d / 60)) + ' min ago' : d < 86400 ? Math.round(d / 3600) + ' h ago' : Math.round(d / 86400) + ' days ago'; };
+    const MONTHS = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
+    const GRANS = { week: 'Week', month: 'Month', quarter: 'Quarter', year: 'Year' };
+    function periodLabel(k, gran) {
+      if (gran === 'month') { const [y, m] = k.split('-'); return `${MONTHS[+m - 1]} ${y}`; }
+      if (gran === 'week') { const [y, w] = k.split('-W'); return `Week ${+w}, ${y}`; }
+      return k;
+    }
+    const tbl = (head, list, empty) => `<table>${head ? `<thead><tr>${head.map((h) => `<th>${h}</th>`).join('')}</tr></thead>` : ''}<tbody>${list.join('') || `<tr><td colspan="${head ? head.length : 4}">${empty || 'No data yet — click Scan.'}</td></tr>`}</tbody></table>`;
+
+    function ratingChart(list) {
+      const pts = list.filter((g) => g.mr);
+      if (pts.length < 2) return '<div class="muted">Not enough games for a rating chart.</div>';
+      const W = 440, H = 110, t0 = pts[0].e, t1 = pts[pts.length - 1].e;
+      const lo = Math.min(...pts.map((g) => g.mr)), hi = Math.max(...pts.map((g) => g.mr));
+      const x = (t) => ((t - t0) / Math.max(1, t1 - t0)) * (W - 40) + 34, y = (r) => H - 14 - ((r - lo) / Math.max(1, hi - lo)) * (H - 26);
+      const step = Math.max(1, Math.floor(pts.length / 300));
+      const d = pts.filter((_, i) => i % step === 0 || i === pts.length - 1).map((g, i) => `${i ? 'L' : 'M'}${x(g.e).toFixed(1)},${y(g.mr).toFixed(1)}`).join('');
+      return `<svg viewBox="0 0 ${W} ${H}" width="100%" style="display:block;background:#1f1e1c;border-radius:6px">
+        <text x="4" y="${y(hi) + 4}" fill="#999" font-size="10">${hi}</text><text x="4" y="${y(lo) + 4}" fill="#999" font-size="10">${lo}</text>
+        <text x="34" y="${H - 2}" fill="#777" font-size="9">${fmtDate(t0)}</text><text x="${W - 4}" y="${H - 2}" fill="#777" font-size="9" text-anchor="end">${fmtDate(t1)}</text>
+        <path d="${d}" fill="none" stroke="#81b64c" stroke-width="1.6"/></svg>`;
+    }
+
+    function accountTab() {
+      const P = hist.player, ST = hist.stats;
+      if (!P && hist.loading) return '<div class="status">Loading the public profile…</div>';
+      if (!P) return `<div class="status warn">${esc(hist.err || 'Profile not loaded.')}</div>`;
+      const display = (P.url || '').split('/').pop() || P.username;
+      const cc = (P.country || '').split('/').pop();
+      const head = `<div class="card" style="display:flex;gap:10px;align-items:center">
+        ${P.avatar ? `<img src="${esc(P.avatar)}" width="56" height="56" style="border-radius:6px">` : ''}
+        <div><div class="t">${P.title ? `<span class="ic" style="background:#7c2929">${esc(P.title)}</span>` : ''}${esc(display)} ${flag(cc)}</div>
+        <div class="muted">${P.name ? esc(P.name) + ' · ' : ''}joined ${fmtDate(P.joined)} · last online ${ago(P.last_online)}</div>
+        <div class="muted">${P.followers || 0} followers · ${esc(P.status || '')}${P.league ? ' · ' + esc(P.league) + ' league' : ''}${P.is_streamer ? ' · streamer' : ''}${P.verified ? ' · verified' : ''}</div></div></div>`;
+      const ratingRows = ST ? Object.entries(ST).filter(([k, v]) => /^chess/.test(k) && v && v.last).map(([k, v]) => {
+        const r = v.record || {}; const n = (r.win || 0) + (r.loss || 0) + (r.draw || 0);
+        return `<tr><td>${esc(k.replace('chess960_', '960 ').replace('chess_', ''))}</td><td><b>${v.last.rating}</b></td><td>${v.best ? `<a href="${esc(v.best.game)}" target="_blank">${v.best.rating}</a>` : '–'}</td><td>${r.win || 0}/${r.loss || 0}/${r.draw || 0}</td><td>${pct(r.win || 0, n)}%</td></tr>`;
+      }) : [];
+      const extra = ST ? [ST.tactics && ST.tactics.highest ? `Puzzles best <b>${ST.tactics.highest.rating}</b>` : '', ST.puzzle_rush && ST.puzzle_rush.best ? `Puzzle Rush best <b>${ST.puzzle_rush.best.score}</b>` : '', ST.fide ? `FIDE <b>${ST.fide}</b>` : ''].filter(Boolean).join(' · ') : '';
+      const G = hist.games || [];
+      const std = G.filter((g) => g.rules === 'chess');
+      const tcList = Object.entries(std.reduce((o, g) => ((o[g.tc] = (o[g.tc] || 0) + 1), o), {})).sort((a, b) => b[1] - a[1]);
+      const chartTc = st.acctTc && tcList.some(([k]) => k === st.acctTc) ? st.acctTc : tcList.length ? tcList[0][0] : null;
+      const W_ = std.filter((g) => g.res === 'W').length, D_ = std.filter((g) => g.res === 'D').length, L_ = std.length - W_ - D_;
+      let best = 0, cur = 0, curType = null, run = 0;
+      std.forEach((g) => { if (g.res === 'W') { run++; best = Math.max(best, run); } else run = 0; });
+      for (let i = std.length - 1; i >= 0; i--) { const r = std[i].res; if (curType == null) curType = r; if (r !== curType) break; cur++; }
+      const bestWin = std.filter((g) => g.res === 'W' && g.vr).sort((a, b) => b.vr - a.vr)[0];
+      const opps = Object.entries(std.reduce((o, g) => { const x = (o[g.vs] ||= { n: 0, w: 0, d: 0 }); x.n++; if (g.res === 'W') x.w++; if (g.res === 'D') x.d++; return o; }, {})).sort((a, b) => b[1].n - a[1].n).slice(0, 5);
+      const opening = (c) => Object.entries(std.filter((g) => g.c === c).reduce((o, g) => { const x = (o[g.op || 'Unknown'] ||= { n: 0, s: 0 }); x.n++; x.s += g.res === 'W' ? 1 : g.res === 'D' ? 0.5 : 0; return o; }, {})).sort((a, b) => b[1].n - a[1].n).slice(0, 5);
+      const HOW = { checkmated: 'checkmate', resigned: 'resignation', timeout: 'time', abandoned: 'abandonment', timevsinsufficient: 'time vs. insufficient material', lose: 'other' };
+      const how = (res) => Object.entries(std.filter((g) => g.res === res).reduce((o, g) => { const k = HOW[g.how] || g.how; o[k] = (o[k] || 0) + 1; return o; }, {})).sort((a, b) => b[1] - a[1]).map(([k, v]) => `${esc(k)} <b>${v}</b>`).join(' · ');
+      const days = ['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat'];
+      const byDay = days.map((_, i) => std.filter((g) => new Date(g.e * 1000).getDay() === i));
+      const maxDay = Math.max(1, ...byDay.map((x) => x.length));
+      const firstE = std.length ? std[0].e : 0;
+      const months = std.length ? Math.max(1, (std[std.length - 1].e - firstE) / (86400 * 30.44)) : 1;
+      return `${head}
+        <h4>Ratings</h4>${tbl(['', 'Now', 'Best', 'W/L/D', 'Win%'], ratingRows, 'No rated games.')}
+        ${extra ? `<div class="muted" style="margin-top:4px">${extra}</div>` : ''}
+        <h4>Game history ${hist.loading ? '<span class="muted">(loading…)</span>' : ''}</h4>
+        ${std.length ? `<div class="acc" style="grid-template-columns:repeat(3,1fr)">
+          <div><span>Finished games</span><strong>${std.length}</strong><span>${(std.length / months).toFixed(0)} per month</span></div>
+          <div><span>W / D / L</span><strong style="font-size:18px">${W_} / ${D_} / ${L_}</strong><span>${pct(W_, std.length)}% won</span></div>
+          <div><span>Streak now</span><strong style="font-size:18px">${cur} ${curType === 'W' ? 'wins' : curType === 'L' ? 'losses' : 'draws'}</strong><span>best win streak ${best}</span></div></div>
+        <div class="row"><span class="muted">Rating history</span><select data-f="acctTc">${tcList.map(([k, n]) => `<option value="${esc(k)}" ${k === chartTc ? 'selected' : ''}>${esc(k)} (${n})</option>`).join('')}</select></div>
+        ${chartTc ? ratingChart(std.filter((g) => g.tc === chartTc)) : ''}
+        ${bestWin ? `<div style="margin-top:6px">Best win: <a href="${esc(gameUrl(bestWin))}" target="_blank">${esc(bestWin.vs)} (${bestWin.vr})</a> · ${fmtDate(bestWin.e)} · ${esc(bestWin.tc)}</div>` : ''}
+        <div class="muted" style="margin-top:4px">Wins by: ${how('W') || '–'}</div><div class="muted">Losses by: ${how('L') || '–'}</div>
+        <h4>Most played openings</h4>
+        ${tbl(['As White', 'Games', 'Score'], opening('w').map(([k, v]) => `<tr><td>${esc(k)}</td><td>${v.n}</td><td>${pct(v.s, v.n)}%</td></tr>`))}
+        ${tbl(['As Black', 'Games', 'Score'], opening('b').map(([k, v]) => `<tr><td>${esc(k)}</td><td>${v.n}</td><td>${pct(v.s, v.n)}%</td></tr>`))}
+        <h4>Most frequent opponents</h4>${tbl(['', 'Games', 'W/D/L'], opps.map(([k, v]) => `<tr><td><a href="https://www.chess.com/member/${esc(k)}" target="_blank">${esc(k)}</a></td><td>${v.n}</td><td>${v.w}/${v.d}/${v.n - v.w - v.d}</td></tr>`))}
+        <h4>When you play</h4><table><tbody>${byDay.map((x, i) => `<tr><td>${days[i]}</td><td>${x.length}</td><td>${pct(x.filter((g) => g.res === 'W').length, x.length)}% won</td><td class="bar" style="width:45%"><i style="width:${(100 * x.length) / maxDay}%"></i></td></tr>`).join('')}</tbody></table>`
+        : `<div class="muted">${hist.loading ? 'Loading games from the public archive…' : 'No finished games found.'}</div>`}`;
+    }
+
+    // Brilliant Counter view: brilliants per period, drill-down into a period's games, breakdowns.
+    function brilliantsTab(rows) {
+      const games = rows.map((r) => Object.assign({}, r, { b: myMoves(r).filter((m) => m.cls === 'brilliant').map((m) => [m.ply, m.san]) }));
+      const total = games.reduce((s, g) => s + g.b.length, 0);
+      const perP = {};
+      games.forEach((g) => { const k = periodKey(g.e, st.gran); const p = (perP[k] ||= { k, games: 0, bril: 0, withB: 0, wins: 0, winsB: 0 }); p.games++; p.bril += g.b.length; if (g.res === 'W') p.wins++; if (g.b.length) { p.withB++; if (g.res === 'W') p.winsB++; } });
+      const periods = Object.values(perP).sort((a, b) => b.k.localeCompare(a.k));
+      const max = Math.max(1, ...periods.map((p) => p.bril));
+      const bestP = periods.reduce((m, p) => (p.bril > (m ? m.bril : -1) ? p : m), null);
+      const brilLinks = (g) => g.b.map(([ply, san]) => `<a href="${esc(link(g, ply))}" target="_blank">!! ${esc(san)}</a>`).join(' ');
+      const kpis = `<div class="acc" style="grid-template-columns:repeat(4,1fr)">
+        <div><span>Brilliants</span><strong>${total}</strong></div><div><span>Games</span><strong>${games.length}</strong></div>
+        <div><span>Per 100 games</span><strong>${per100(total, games.length)}</strong></div>
+        <div><span>Best ${GRANS[st.gran].toLowerCase()}</span><strong style="font-size:15px">${bestP && bestP.bril ? esc(periodLabel(bestP.k, st.gran)) : '–'}</strong></div></div>`;
+      const tabs = `<div class="tabs">${Object.entries(GRANS).map(([g, l]) => `<button data-g="${g}" class="${st.gran === g ? 'on' : ''}">${l}</button>`).join('')}</div>`;
+      if (st.period) {
+        const inP = games.filter((g) => periodKey(g.e, st.gran) === st.period).sort((a, b) => b.e - a.e);
+        const shown = st.onlyB ? inP.filter((g) => g.b.length) : inP;
+        const bril = inP.reduce((s, g) => s + g.b.length, 0);
+        return `${kpis}${tabs}
+          <div class="row"><button class="btn sec" data-a="back">← All ${GRANS[st.gran].toLowerCase()}s</button><b style="font-size:15px">${esc(periodLabel(st.period, st.gran))}</b></div>
+          <div class="muted">${inP.length} games · <b>${bril}</b> brilliants · ${per100(bril, inP.length)} per 100 games · ${pct(inP.filter((g) => g.res === 'W').length, inP.length)}% won</div>
+          <label class="row"><input type="checkbox" data-f="onlyB" ${st.onlyB ? 'checked' : ''}> Only games with a brilliant</label>
+          ${tbl(['Date', 'TC', 'Opponent', 'Res', 'Acc', 'Brilliants', ''], shown.map((g) => `<tr><td>${fmtDate(g.e)}</td><td>${esc(g.tc)}</td><td>${g.c === 'w' ? '○' : '●'} ${esc(g.opp || '?')}${g.vr ? ` <span class="muted">(${g.vr})</span>` : ''}</td><td>${g.res}</td><td>${g.acc == null ? '–' : g.acc.toFixed(0)}</td><td>${brilLinks(g)}</td><td><a href="${esc(link(g, 0))}" target="_blank">Review</a></td></tr>`), 'No games.')}`;
+      }
+      const tc = {}, col = { w: { g: 0, b: 0 }, b: { g: 0, b: 0 } }, ops = {};
+      games.forEach((g) => { (tc[g.tc] ||= { g: 0, b: 0 }); tc[g.tc].g++; tc[g.tc].b += g.b.length; col[g.c].g++; col[g.c].b += g.b.length; if (g.b.length) ops[g.op || 'Unknown'] = (ops[g.op || 'Unknown'] || 0) + g.b.length; });
+      const recent = games.filter((g) => g.b.length).sort((a, b) => b.e - a.e).slice(0, 12);
+      return `${kpis}${tabs}
+        <div class="muted" style="margin-bottom:4px">Click a ${GRANS[st.gran].toLowerCase()} to see all its games.</div>
+        ${tbl([GRANS[st.gran], 'Games', '!!', '/100', '<span title="Win rate in all games / in games with a brilliant">Win %</span>', ''], periods.map((p) => `<tr><td><a href="#" data-p="${esc(p.k)}">${esc(periodLabel(p.k, st.gran))}</a></td><td>${p.games}</td><td><b>${p.bril}</b></td><td>${per100(p.bril, p.games)}</td><td>${pct(p.wins, p.games)}${p.withB ? ` / ${pct(p.winsB, p.withB)}` : ''}</td><td class="bar" style="width:28%"><i style="width:${(100 * p.bril) / max}%;background:#26c2a3"></i></td></tr>`))}
+        ${total ? `<h4>By time control</h4>${tbl(null, Object.entries(tc).sort((a, b) => b[1].b - a[1].b).map(([k, v]) => `<tr><td>${esc(k)}</td><td>${v.g} games</td><td><b>${v.b}</b> !!</td><td>${per100(v.b, v.g)}/100</td></tr>`))}
+        <h4>By colour</h4>${tbl(null, ['w', 'b'].map((c) => `<tr><td>${c === 'w' ? 'White' : 'Black'}</td><td>${col[c].g} games</td><td><b>${col[c].b}</b> !!</td><td>${per100(col[c].b, col[c].g)}/100</td></tr>`))}
+        <h4>Openings with most brilliants</h4>${tbl(null, Object.entries(ops).sort((a, b) => b[1] - a[1]).slice(0, 8).map(([k, v]) => `<tr><td>${esc(k)}</td><td><b>${v}</b></td></tr>`))}
+        <h4>Latest brilliants</h4>${tbl(null, recent.map((g) => `<tr><td>${fmtDate(g.e)}</td><td>vs ${esc(g.opp || '?')}</td><td>${brilLinks(g)}</td></tr>`))}` : ''}`;
+    }
+
+    function qualityTab(rows) {
       const total = agg(rows);
       const periods = {};
       rows.forEach((r) => (periods[periodKey(r.e, st.gran)] ||= []).push(r));
-      const pk = Object.keys(periods).sort().reverse();
-      const pagg = pk.map((k) => [k, agg(periods[k])]);
-      const maxAcc = 100;
-      const table = (head, list) => `<table><thead><tr>${head.map((h) => `<th>${h}</th>`).join('')}</tr></thead><tbody>${list.join('') || `<tr><td colspan="${head.length}">No data yet — click Scan.</td></tr>`}</tbody></table>`;
+      const pagg = Object.keys(periods).sort().reverse().map((k) => [k, agg(periods[k])]);
       const line = (label, a) => `<tr><td>${esc(label)}</td><td>${a.games}</td><td>${a.games ? Math.round((100 * a.wins) / a.games) : '–'}</td><td>${a.accAvg == null ? '–' : a.accAvg.toFixed(1)}</td><td>${per(a, 'brilliant')}</td><td>${per(a, 'great')}</td><td>${per(a, 'inaccuracy')}</td><td>${per(a, 'mistake')}</td><td>${per(a, 'blunder')}</td><td>${per(a, 'miss')}</td></tr>`;
       const head = ['', 'G', 'W%', 'Acc', '!!', '!', '?!', '?', '??', '×'];
       const by = (fn) => { const o = {}; rows.forEach((r) => (o[fn(r)] ||= []).push(r)); return Object.entries(o).map(([k, v]) => [k, agg(v)]); };
-      // phase breakdown
       const phase = { o: { n: 0, err: 0, acc: 0, accN: 0 }, m: { n: 0, err: 0, acc: 0, accN: 0 }, e: { n: 0, err: 0, acc: 0, accN: 0 } };
       rows.forEach((r) => {
         myMoves(r).forEach((m) => { const p = phase[m.ph] || phase.m; p.n++; if (['mistake', 'blunder', 'miss'].includes(m.cls)) p.err++; });
-        if (r.pacc) [['opening', 'o'], ['middlegame', 'm'], ['endgame', 'e']].forEach(([k, s]) => { if (r.pacc[k] != null) { phase[s].acc += r.pacc[k]; phase[s].accN++; } });
+        if (r.pacc) [['opening', 'o'], ['middlegame', 'm'], ['endgame', 'e']].forEach(([k, s2]) => { if (r.pacc[k] != null) { phase[s2].acc += r.pacc[k]; phase[s2].accN++; } });
       });
       const allMine = rows.flatMap((r) => myMoves(r).map((m) => Object.assign(m, { r })));
       const worst = allMine.filter((m) => m.cls === 'blunder').sort((a, b) => b.loss - a.loss).slice(0, 12);
-      const brils = allMine.filter((m) => m.cls === 'brilliant').sort((a, b) => b.r.e - a.r.e).slice(0, 12);
       const byAcc = rows.filter((r) => r.acc != null).sort((a, b) => a.acc - b.acc);
       const press = { n: 0, err: 0 }, calm = { n: 0, err: 0 };
       allMine.forEach((m) => { const b = m.clk >= 0 && m.clk < 60 ? press : calm; if (m.clk >= 0) { b.n++; if (['mistake', 'blunder', 'miss'].includes(m.cls)) b.err++; } });
       const mvLink = (m) => `<a href="${esc(link(m.r, m.ply))}" target="_blank">${Math.floor(m.ply / 2) + 1}${m.ply % 2 ? '…' : '.'}${esc(m.san)}</a>`;
-      const gLink = (r) => `<a href="${esc(link(r, 0))}" target="_blank">${new Date(r.e * 1000).toLocaleDateString()} vs ${esc(r.opp)}</a>`;
+      const gLink = (r) => `<a href="${esc(link(r, 0))}" target="_blank">${fmtDate(r.e)} vs ${esc(r.opp)}</a>`;
+      return `<div class="acc"><div><span>Reviewed games</span><strong>${total.games}</strong><span>${total.games ? Math.round((100 * total.wins) / total.games) : 0}% won</span></div>
+          <div><span>Average accuracy</span><strong>${total.accAvg == null ? '–' : total.accAvg.toFixed(1)}</strong><span>${per(total, 'blunder')} blunders / game</span></div></div>
+        <div class="tabs">${Object.entries(GRANS).map(([g, l]) => `<button data-g="${g}" class="${st.gran === g ? 'on' : ''}">${l}</button>`).join('')}</div>
+        <div class="muted" style="margin-bottom:4px">Counts are per game (your moves only). Bar = average accuracy.</div>
+        ${tbl(head.concat(['']), pagg.map(([k, a]) => line(periodLabel(k, st.gran), a).replace('</tr>', `<td class="bar" style="width:16%"><i style="width:${a.accAvg || 0}%"></i></td></tr>`)))}
+        <h4>By time control</h4>${tbl(head, by((r) => r.tc).sort((a, b) => b[1].games - a[1].games).map(([k, a]) => line(k, a)))}
+        <h4>By colour</h4>${tbl(head, by((r) => (r.c === 'w' ? 'White' : 'Black')).map(([k, a]) => line(k, a)))}
+        <h4>By result</h4>${tbl(head, by((r) => ({ W: 'Won', D: 'Drawn', L: 'Lost' })[r.res]).map(([k, a]) => line(k, a)))}
+        <h4>Openings where you blunder most (≥ 3 games)</h4>${tbl(head, by((r) => r.op || 'Unknown').filter(([, a]) => a.games >= 3).sort((a, b) => b[1].blunder / b[1].games - a[1].blunder / a[1].games).slice(0, 10).map(([k, a]) => line(k, a)))}
+        <h4>By game phase</h4>${tbl(['', 'Moves', 'Mistakes+', 'per 100 moves', 'Avg acc'], [['Opening', 'o'], ['Middlegame', 'm'], ['Endgame', 'e']].map(([l, s2]) => `<tr><td>${l}</td><td>${phase[s2].n}</td><td>${phase[s2].err}</td><td>${phase[s2].n ? ((100 * phase[s2].err) / phase[s2].n).toFixed(1) : '–'}</td><td>${phase[s2].accN ? (phase[s2].acc / phase[s2].accN).toFixed(1) : '–'}</td></tr>`))}
+        <h4>Time pressure (&lt; 1 min on your clock)</h4>${tbl(['', 'Moves', 'Mistakes+', 'per 100 moves'], [['Under 1 min', press], ['1 min or more', calm]].map(([l, b]) => `<tr><td>${l}</td><td>${b.n}</td><td>${b.err}</td><td>${b.n ? ((100 * b.err) / b.n).toFixed(1) : '–'}</td></tr>`))}
+        <h4>Worst blunders</h4>${tbl(null, worst.map((m) => `<tr><td>${fmtDate(m.r.e)}</td><td>${mvLink(m)}</td><td>−${m.loss.toFixed(0)}%</td><td>best ${esc(m.best || '?')}</td></tr>`), '–')}
+        <h4>Lowest accuracy</h4>${tbl(null, byAcc.slice(0, 6).map((r) => `<tr><td>${gLink(r)}</td><td>${r.res}</td><td>${r.acc.toFixed(1)}</td></tr>`), '–')}
+        <h4>Highest accuracy</h4>${tbl(null, byAcc.slice(-6).reverse().map((r) => `<tr><td>${gLink(r)}</td><td>${r.res}</td><td>${r.acc.toFixed(1)}</td></tr>`), '–')}`;
+    }
+
+    function render(partial) {
+      if (!document.body.contains(root)) return;
+      const rows = filtered();
+      const scroll = body.scrollTop;
+      const tab = st.ptab || 'account';
+      if (tab === 'account' && !hist.player && !hist.loading && !hist.err) loadAccount();
       body.innerHTML = `
+        <div class="tabs">${[['account', 'Account'], ['brilliants', 'Brilliants'], ['quality', 'Quality'], ['settings', 'Settings']].map(([k, l]) => `<button data-pt="${k}" class="${tab === k ? 'on' : ''}">${l}</button>`).join('')}</div>
+        ${tab === 'account' ? accountTab() : `
         <div class="row">
           <button class="btn" data-a="scan" ${st.running ? 'disabled' : ''}>${st.recs.length ? 'Scan new games' : 'Scan all games'}</button>
           <button class="btn sec" data-a="stop" ${st.running ? '' : 'disabled'}>Pause</button>
-          <select data-s="batchMode" ${st.running ? 'disabled' : ''}><option value="fast" ${S.batchMode === 'fast' ? 'selected' : ''}>fast (d12, my MultiPV)</option><option value="full" ${S.batchMode === 'full' ? 'selected' : ''}>full (depth setting)</option></select>
+          <select data-s="batchMode" ${st.running ? 'disabled' : ''}><option value="fast" ${S.batchMode === 'fast' ? 'selected' : ''}>fast · d12</option><option value="full" ${S.batchMode === 'full' ? 'selected' : ''}>full · depth setting</option></select>
           <button class="btn sec" data-a="csv" ${rows.length ? '' : 'disabled'}>CSV</button>
         </div>
         <div class="status">${esc(st.status)}</div>
-        <div class="row">
+        ${tab !== 'settings' ? `<div class="row">
           <select data-f="tc">${['all', 'rapid', 'blitz', 'bullet', 'daily'].map((t) => `<option value="${t}" ${st.tc === t ? 'selected' : ''}>${t === 'all' ? 'All time controls' : t}</option>`).join('')}</select>
           <select data-f="color">${[['all', 'Both colours'], ['w', 'White'], ['b', 'Black']].map(([v, l]) => `<option value="${v}" ${st.color === v ? 'selected' : ''}>${l}</option>`).join('')}</select>
           <input data-f="from" type="date" value="${st.from}" title="from"><input data-f="to" type="date" value="${st.to}" title="to">
-        </div>
-        <div class="acc"><div><span>Games</span><strong>${total.games}</strong><span>${total.games ? Math.round((100 * total.wins) / total.games) : 0}% won</span></div>
-          <div><span>Average accuracy</span><strong>${total.accAvg == null ? '–' : total.accAvg.toFixed(1)}</strong><span>${per(total, 'blunder')} blunders / game</span></div></div>
-        <div class="tabs">${['week', 'month', 'quarter', 'year'].map((g) => `<button data-g="${g}" class="${st.gran === g ? 'on' : ''}">${g[0].toUpperCase() + g.slice(1)}</button>`).join('')}</div>
-        <div class="muted" style="margin-bottom:4px">Counts are per game (my moves only). Bar = average accuracy.</div>
-        ${table(head.concat(['']), pagg.map(([k, a]) => line(k, a).replace('</tr>', `<td class="bar" style="width:18%"><i style="width:${a.accAvg ? (100 * a.accAvg) / maxAcc : 0}%"></i></td></tr>`)))}
-        <h4>By time control</h4>${table(head, by((r) => r.tc).sort((a, b) => b[1].games - a[1].games).map(([k, a]) => line(k, a)))}
-        <h4>By colour</h4>${table(head, by((r) => (r.c === 'w' ? 'White' : 'Black')).map(([k, a]) => line(k, a)))}
-        <h4>By result</h4>${table(head, by((r) => ({ W: 'Won', D: 'Drawn', L: 'Lost' })[r.res]).map(([k, a]) => line(k, a)))}
-        <h4>Openings where you blunder most (≥ 3 games)</h4>${table(head, by((r) => r.op || 'Unknown').filter(([, a]) => a.games >= 3).sort((a, b) => b[1].blunder / b[1].games - a[1].blunder / a[1].games).slice(0, 10).map(([k, a]) => line(k, a)))}
-        <h4>By game phase</h4>${table(['', 'Moves', 'Mistakes+', 'per 100 moves', 'Avg acc'], [['Opening', 'o'], ['Middlegame', 'm'], ['Endgame', 'e']].map(([l, s]) => `<tr><td>${l}</td><td>${phase[s].n}</td><td>${phase[s].err}</td><td>${phase[s].n ? ((100 * phase[s].err) / phase[s].n).toFixed(1) : '–'}</td><td>${phase[s].accN ? (phase[s].acc / phase[s].accN).toFixed(1) : '–'}</td></tr>`))}
-        <h4>Time pressure (&lt; 1 min on your clock)</h4>${table(['', 'Moves', 'Mistakes+', 'per 100 moves'], [['Under 1 min', press], ['1 min or more', calm]].map(([l, b]) => `<tr><td>${l}</td><td>${b.n}</td><td>${b.err}</td><td>${b.n ? ((100 * b.err) / b.n).toFixed(1) : '–'}</td></tr>`))}
-        <h4>Worst blunders</h4><table><tbody>${worst.map((m) => `<tr><td>${new Date(m.r.e * 1000).toLocaleDateString()}</td><td>${mvLink(m)}</td><td>−${m.loss.toFixed(0)}%</td><td>best ${esc(m.best || '?')}</td></tr>`).join('') || '<tr><td>–</td></tr>'}</tbody></table>
-        <h4>Latest brilliants</h4><table><tbody>${brils.map((m) => `<tr><td>${new Date(m.r.e * 1000).toLocaleDateString()}</td><td>${esc(m.r.tc)}</td><td>${mvLink(m)}</td><td>${m.r.res}</td></tr>`).join('') || '<tr><td>–</td></tr>'}</tbody></table>
-        <h4>Lowest accuracy</h4><table><tbody>${byAcc.slice(0, 6).map((r) => `<tr><td>${gLink(r)}</td><td>${r.res}</td><td>${r.acc.toFixed(1)}</td></tr>`).join('') || '<tr><td>–</td></tr>'}</tbody></table>
-        <h4>Highest accuracy</h4><table><tbody>${byAcc.slice(-6).reverse().map((r) => `<tr><td>${gLink(r)}</td><td>${r.res}</td><td>${r.acc.toFixed(1)}</td></tr>`).join('') || '<tr><td>–</td></tr>'}</tbody></table>
-        ${settingsHtml(`<div class="row"><button class="btn sec" data-a="reclass" ${st.running ? 'disabled' : ''}>Re-classify with current thresholds (no engine)</button>
-          <button class="btn sec" data-a="reset" ${st.running ? 'disabled' : ''}>Forget all results</button></div>`)}`;
+        </div>` : ''}
+        ${tab === 'brilliants' ? brilliantsTab(rows) : tab === 'quality' ? qualityTab(rows) : settingsHtml(`<div class="row"><button class="btn sec" data-a="reclass" ${st.running ? 'disabled' : ''}>Re-classify with current thresholds (no engine)</button>
+          <button class="btn sec" data-a="reset" ${st.running ? 'disabled' : ''}>Forget all results</button></div>`)}`}`;
       if (partial) body.scrollTop = scroll;
     }
     function toCsv() {
@@ -948,19 +1101,22 @@
       return out.map((row) => row.map((c) => `"${String(c).replace(/"/g, '""')}"`).join(',')).join('\n');
     }
     root.addEventListener('click', async (e) => {
-      const t = e.target.closest('[data-a],[data-g]');
+      const t = e.target.closest('[data-a],[data-g],[data-pt],[data-p]');
       if (!t) return;
-      if (t.dataset.g) { st.gran = t.dataset.g; render(true); return; }
+      if (t.dataset.pt) { st.ptab = t.dataset.pt; render(); return; }
+      if (t.dataset.g) { st.gran = t.dataset.g; st.period = null; render(true); return; }
+      if (t.dataset.p !== undefined && !t.dataset.a) { e.preventDefault(); st.period = t.dataset.p; render(); body.scrollTop = 0; return; }
       const a = t.dataset.a;
       if (a === 'scan' && !st.running) scan();
       if (a === 'stop') { st.stop = true; setStatus('Pausing after the current games…'); }
       if (a === 'csv') download(`${user}-classified-moves.csv`, toCsv(), 'text/csv');
       if (a === 'reclass' && !st.running) reclassifyAll();
+      if (a === 'back') { st.period = null; render(); return; }
       if (a === 'reset' && !st.running) { await idb.clear(`b:${ukey}:`); st.recs = []; setStatus('Cleared.'); render(); }
     });
     root.addEventListener('change', (e) => {
       const f = e.target.dataset.f;
-      if (f) { st[f] = e.target.value; render(true); }
+      if (f) { st[f] = e.target.type === 'checkbox' ? e.target.checked : e.target.value; render(true); }
     });
     bindSettings(root, async (k) => { if (k === 'batchMode' || k === 'depthPreset') { await loadRecs(); setStatus(`${st.recs.length} games reviewed in mode ${modeKey()}.`); } render(true); });
     await loadRecs();

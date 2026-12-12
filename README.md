@@ -23,15 +23,14 @@ Everything runs in your browser. The extension reads only the page and chess.com
 - **Export**: annotated PGN (classification, eval and best move as comments) to the clipboard or as a file
 - Results are cached, so a reviewed game opens instantly
 
-**On your profile** (`/member/<you>`)
+**On a profile page** (`/member/<user>`), in three tabs
 
-- Reviews all your finished games: **fast** mode (depth 12) or **full** mode (your depth setting)
-- **Week / Month / Quarter / Year**: games, win %, average accuracy, and brilliants, great moves, inaccuracies, mistakes, blunders and misses per game
-- **Breakdowns** by time control, colour, result, opening (where you blunder most), game phase and time pressure (< 1 min on your clock)
-- **Lists**: worst blunders, latest brilliants, lowest and highest accuracy games; every entry links to the exact move
+- **Account** (from chess.com's public profile and stats API, no engine needed): country, joined, last online, followers, membership and league; current and best rating with W/L/D for every time control, puzzle and Puzzle Rush bests; total finished games, games per month, W/D/L, current and best win streak, a rating-history chart per time control, best win, how games are won and lost, most played openings as White and Black with score, most frequent opponents, and activity by weekday
+- **Brilliants** (the [Brilliant Counter](https://github.com/dmytrozahor/chesscom-brilliant-counter) view): brilliants, games, brilliants per 100 games and best period; a Week / Month / Quarter / Year table with win % overall vs. in games with a brilliant; click a period to list all its games with links to each brilliant move and to the review (optionally only games with a brilliant); breakdowns by time control, colour and opening; latest brilliants
+- **Quality**: reviews all your finished games (**fast** mode at depth 12 or **full** mode) and shows, per week/month/quarter/year, games, win %, average accuracy and brilliants, great moves, inaccuracies, mistakes, blunders and misses per game; breakdowns by time control, colour, result, opening (where you blunder most), game phase and time pressure (< 1 min on your clock); worst blunders and lowest/highest accuracy games, each linking to the exact move
 - Filters (time control, colour, date range), **CSV export** of every classified move, pause and resume
 
-<p align="center"><img src="docs/img/profile-stats.png" alt="Profile statistics: totals, per-month table, breakdowns" width="420"></p>
+<p align="center"><img src="docs/img/profile-stats.png" alt="Profile page: Account tab with ratings, history and rating chart; Brilliants tab with totals and per-month table" width="900"></p>
 
 ## Install
 
