@@ -187,6 +187,9 @@
   #fgr *{box-sizing:border-box}
   #fgr header{display:flex;align-items:center;gap:8px;padding:9px 12px;border-bottom:1px solid #3a3835;cursor:move;user-select:none}
   #fgr header b{color:#81b64c;font-size:14px;flex:1}
+  #fgr.collapsed{width:auto;max-width:280px}
+  #fgr.collapsed .body{display:none}
+  #fgr.collapsed header{border-bottom:0;cursor:pointer}
   #fgr .x{cursor:pointer;opacity:.75;background:none;border:0;color:inherit;font-size:15px}
   #fgr .body{overflow:auto;padding:10px 12px}
   #fgr button.btn{padding:6px 10px;border:0;border-radius:6px;background:#81b64c;color:#fff;font-weight:600;cursor:pointer}
@@ -252,11 +255,16 @@
     head.addEventListener('mousedown', (e) => {
       if (e.target.closest('button')) return;
       const r = root.getBoundingClientRect(), dx = e.clientX - r.left, dy = e.clientY - r.top;
-      const mv = (ev) => { root.style.left = Math.max(0, ev.clientX - dx) + 'px'; root.style.top = Math.max(0, ev.clientY - dy) + 'px'; root.style.right = 'auto'; };
+      const sx = e.clientX, sy = e.clientY;
+      const mv = (ev) => { if (Math.abs(ev.clientX - sx) + Math.abs(ev.clientY - sy) > 4) head.dataset.dragged = '1'; root.style.left = Math.max(0, ev.clientX - dx) + 'px'; root.style.top = Math.max(0, ev.clientY - dy) + 'px'; root.style.right = 'auto'; };
       const up = () => { document.removeEventListener('mousemove', mv); document.removeEventListener('mouseup', up); const rr = root.getBoundingClientRect(); lsSet('fgr:pos', { x: rr.left, y: rr.top }); };
       document.addEventListener('mousemove', mv); document.addEventListener('mouseup', up);
     });
-    root.querySelector('[data-a=min]').onclick = () => { const b = root.querySelector('.body'); b.style.display = b.style.display === 'none' ? '' : 'none'; };
+    // Collapsed by default: only the title bar shows until it is clicked; the choice is remembered.
+    const setCollapsed = (c) => { root.classList.toggle('collapsed', c); root.querySelector('[data-a=min]').textContent = c ? '▾' : '–'; root.querySelector('[data-a=min]').title = c ? 'Show review' : 'Hide review'; lsSet('fgr:collapsed', c); };
+    setCollapsed(lsGet('fgr:collapsed', true));
+    root.querySelector('[data-a=min]').onclick = (e) => { e.stopPropagation(); setCollapsed(!root.classList.contains('collapsed')); };
+    head.addEventListener('click', (e) => { if (!e.target.closest('button') && !head.dataset.dragged) setCollapsed(!root.classList.contains('collapsed')); delete head.dataset.dragged; });
     return root;
   }
   function settingsHtml(extra) {
