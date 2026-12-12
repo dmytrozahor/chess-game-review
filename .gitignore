@@ -1,0 +1,6 @@
+node_modules/
+test/cache/
+test/out*.txt
+__pycache__/
+*.pyc
+.DS_Store

@@ -1,0 +1,18 @@
+{
+  "name": "free-game-review",
+  "version": "1.0.0",
+  "description": "Local Stockfish game review for your finished chess.com games: move classifications, accuracy, eval graph, best-move arrows and cross-game statistics. Chrome extension. Compatible with Chess.com; not affiliated.",
+  "author": "Dmytro Zahorodnii",
+  "license": "MIT",
+  "private": true,
+  "scripts": {
+    "build": "node build.js",
+    "book": "node build-book.js",
+    "test": "node test/run.js 16",
+    "test:quick": "node test/run.js 12",
+    "package": "node build.js && cd extension && rm -f ../dist/free-game-review-extension.zip && zip -qr ../dist/free-game-review-extension.zip . -x '*.DS_Store'"
+  },
+  "devDependencies": {
+    "stockfish": "19.0.2"
+  }
+}

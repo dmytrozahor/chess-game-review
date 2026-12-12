@@ -1,0 +1,105 @@
+# Free Game Review (compatible with Chess.com)
+
+A Chrome extension that reviews your **finished** chess.com games with a local Stockfish engine and draws the result on top of chess.com's game and analysis pages: every move gets a classification, both players get an accuracy score, and you get an eval graph, best-move arrows, a short explanation for each move and statistics across all your games.
+
+Everything runs in your browser. The extension reads only the page and chess.com's public [Published-Data API](https://www.chess.com/news/view/published-data-api).
+
+<p align="center"><img src="docs/img/game-review.png" alt="Game review panel next to the board: accuracy, eval graph, move card, badges in the move list" width="860"></p>
+<p align="center"><sub>Test run on a mock page with a real game. The opponent's name is a placeholder.</sub></p>
+
+## Features
+
+**On a game page** (`/analysis/game/live/<id>`, `/game/live/<id>`, daily games too)
+
+- **Move classifications** for both sides: Brilliant `!!`, Great `!`, Best, Excellent, Good, Book, Inaccuracy `?!`, Mistake `?`, Miss, Blunder `??`, shown as badges in chess.com's move list
+- **Accuracy** per player, plus accuracy per phase (opening, middlegame, endgame)
+- **Summary**: count of every classification per side
+- **Eval bar** next to the board and an **eval graph** with coloured dots; click the graph to jump to a move
+- **Move card** that follows the move selected on the board: classification, eval before → after, Win% lost, best move with its line, the top 3 engine alternatives, and a one-line reason ("Hangs the knight on f5", "Misses mate in 3", "Only move that holds the balance")
+- **Arrows** on the board: the best move, and for mistakes the opponent's strongest reply
+- **Navigation**: previous/next mistake (optionally only your own), key moments (biggest Win% swings)
+- **Time**: time spent per move from the clock data; mistakes made with under 30 s left or after very fast moves are flagged
+- **Export**: annotated PGN (classification, eval and best move as comments) to the clipboard or as a file
+- Results are cached, so a reviewed game opens instantly
+
+**On your profile** (`/member/<you>`)
+
+- Reviews all your finished games: **fast** mode (depth 12) or **full** mode (your depth setting)
+- **Week / Month / Quarter / Year**: games, win %, average accuracy, and brilliants, great moves, inaccuracies, mistakes, blunders and misses per game
+- **Breakdowns** by time control, colour, result, opening (where you blunder most), game phase and time pressure (< 1 min on your clock)
+- **Lists**: worst blunders, latest brilliants, lowest and highest accuracy games; every entry links to the exact move
+- Filters (time control, colour, date range), **CSV export** of every classified move, pause and resume
+
+<p align="center"><img src="docs/img/profile-stats.png" alt="Profile statistics: totals, per-month table, breakdowns" width="420"></p>
+
+## Install
+
+1. Download `free-game-review-extension.zip` from the [`dist/`](dist/) folder and unzip it (or clone the repository and use the [`extension/`](extension/) folder).
+2. Open `chrome://extensions`, turn on **Developer mode** and click **Load unpacked**. Select the unzipped folder.
+3. Open one of your finished games on chess.com. In the panel's **Settings**, enter your chess.com username once.
+4. For statistics, open `https://www.chess.com/member/<your-username>` and click **Scan all games**.
+
+Works in Chrome and other Chromium browsers (Edge, Brave) with Manifest V3.
+
+## Fair play and what the extension touches
+
+- **Finished games only.** A game is reviewed only after it has been found in the public game archive, which lists finished games only, and its PGN has a result. On `/game/...` pages the extension stays invisible until then. It never runs on `/play`, puzzles or lessons.
+- **Read-only.** It reads the move list, the selected move and the board position from the page. It never moves pieces or clicks chess.com's controls; navigation uses `?move=<ply>` links.
+- **No premium features.** It does not call chess.com's Game Review or any premium endpoint and does not change chess.com's own UI. The review is computed from scratch with its own engine.
+- **Engine:** Stockfish 19 lite (WASM, GPL v3), bundled in the extension and run in an offscreen extension page. If that fails, it falls back to an in-page worker, then to the engine file chess.com serves for its free analysis board.
+
+## How moves are classified
+
+Win% from the engine's centipawn score (mover's point of view):
+`W = 50 + 50 · (2 / (1 + e^(−0.00368208 · cp)) − 1)`; mate counts as 100 / 0.
+**Loss** = Win%(best move) − Win%(played move).
+
+| Class | Rule (defaults, all adjustable in Settings) |
+|---|---|
+| Book | the position is in the opening book (lichess opening database), from move 1 without a break |
+| Brilliant | a real sacrifice (static exchange ≥ 1 pawn, x-rays, legal first capture) that is the engine's best move or within 40 cp of it, played when not already +8 or more and not worse than −1 afterwards; mating sacrifices always count |
+| Great | (near-)best and the only good move: the second-best line is ≥ 10 Win% worse and changes the expected result (win / draw / loss); or it turns the game after an opponent's mistake. Recaptures, obvious captures, check evasions and mates are excluded |
+| Best | the engine's top move (also: the only legal move, checkmate) |
+| Excellent / Good | Loss ≤ 2 / ≤ 5 |
+| Inaccuracy / Mistake / Blunder | Loss ≤ 10 / ≤ 20 / > 20 |
+| Miss | after an opponent's mistake or blunder, a move that lets ≥ 10 Win% slip without being a blunder itself |
+
+**Accuracy** per move = `103.1668 · e^(−0.04354 · loss) − 3.1669` (0–100). Game accuracy is the mean of a volatility-weighted mean and the harmonic mean of the move accuracies, as on lichess.
+
+**Phases:** opening while in book or up to move 12 with most pieces on the board; endgame with six or fewer queens, rooks, bishops and knights in total.
+
+### Validation
+
+`test/` contains 12 brilliant moves that chess.com's own Game Review awarded, plus four complete games. With Stockfish 19 lite at depth 16 the rules above recover **9 of the 12** brilliants. The three misses are a deep deflection (…Nf2+), a sacrifice played at +8.01 (just above the +8 limit) and a position where Stockfish prefers a different move.
+
+### Where results can differ from chess.com
+
+chess.com does not publish its exact rules, so this is an approximation:
+
+- chess.com uses a different engine setup and depth, so evals differ by a few centipawns and borderline moves can land one class apart.
+- **Brilliant** and **Great** are calibrated heuristics; deep tactics (deflections, quiet sacrifices) can be missed.
+- **Accuracy** tends to come out a few points lower than chess.com's, mainly in games with large swings.
+- **Book** uses the lichess opening database, which differs from chess.com's.
+
+## Development
+
+```bash
+npm install          # Stockfish 19 (npm "stockfish") for the Node tests and the bundled engine files
+npm run build        # builds extension/content.js from lib/ and src/
+npm test             # analyses the test games with Stockfish (depth 16) and prints the regression result
+npm run package      # builds and zips the extension into dist/
+```
+
+| Path | Contents |
+|---|---|
+| `lib/core.js` | pure classifier: Win%, classifications, brilliant rule, accuracy, phases, explanations, PGN export |
+| `src/ui.js` | content script: game lookup, engine pool, overlay, profile statistics |
+| `extension/` | Manifest V3 extension (background worker, offscreen engine host, bundled Stockfish) |
+| `data/`, `build-book.js`, `lib/book.json` | opening book |
+| `test/` | Node regression test with real Stockfish; `test/e2e/` Playwright tests on mock pages |
+
+## License
+
+[MIT](LICENSE) © 2026 Dmytro Zahorodnii. Bundled third-party components keep their own licenses: Stockfish (GPL v3), chess.js (BSD-2-Clause), lichess opening data (CC0). See [THIRD_PARTY_LICENSES](THIRD_PARTY_LICENSES).
+
+Not affiliated with or endorsed by Chess.com. "Chess.com" is a trademark of its owner and is used here only to describe compatibility.

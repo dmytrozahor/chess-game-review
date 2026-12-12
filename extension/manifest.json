@@ -1,0 +1,48 @@
+{
+  "manifest_version": 3,
+  "name": "Free Game Review",
+  "version": "1.0.0",
+  "description": "Local Stockfish game review for your FINISHED chess.com games: move labels, accuracy, eval graph, best-move arrows, profile statistics.",
+  "permissions": [
+    "offscreen",
+    "downloads"
+  ],
+  "host_permissions": [
+    "https://api.chess.com/*"
+  ],
+  "background": {
+    "service_worker": "background.js"
+  },
+  "content_scripts": [
+    {
+      "matches": [
+        "https://www.chess.com/analysis/game/*",
+        "https://www.chess.com/game/*",
+        "https://www.chess.com/member/*"
+      ],
+      "js": [
+        "content.js"
+      ],
+      "run_at": "document_idle"
+    }
+  ],
+  "web_accessible_resources": [
+    {
+      "resources": [
+        "engine/stockfish-19-lite-single.js",
+        "engine/stockfish-19-lite-single.wasm"
+      ],
+      "matches": [
+        "https://www.chess.com/*"
+      ]
+    }
+  ],
+  "content_security_policy": {
+    "extension_pages": "script-src 'self' 'wasm-unsafe-eval'; object-src 'self'"
+  },
+  "icons": {
+    "16": "icons/16.png",
+    "48": "icons/48.png",
+    "128": "icons/128.png"
+  }
+}
