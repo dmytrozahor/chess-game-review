@@ -4,8 +4,9 @@ A Chrome extension that reviews your **finished** chess.com games with a local S
 
 Everything runs in your browser. The extension reads only the page and chess.com's public [Published-Data API](https://www.chess.com/news/view/published-data-api).
 
-<p align="center"><img src="docs/img/game-review.png" alt="Game review panel next to the board: accuracy, eval graph, move card, badges in the move list" width="860"></p>
-<p align="center"><sub>Test run on a mock page with a real game. The opponent's name is a placeholder.</sub></p>
+<p align="center"><img src="docs/img/game-review.png" alt="A blunder explained: best-move arrow, the opponent's winning reply, badges in the move list, accuracy and eval graph" width="900"></p>
+<p align="center"><img src="docs/img/brilliant.png" alt="A brilliant queen sacrifice found by the review" width="900"></p>
+<p align="center"><sub>Screenshots from a test run of a real game on a stand-in for chess.com's analysis page (the board and move list are mock-ups). The opponent's name is a placeholder.</sub></p>
 
 ## Features
 

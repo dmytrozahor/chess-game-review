@@ -2368,6 +2368,7 @@ const FGR = (() => {
   #fgr button.sec{background:#3a3835}
   #fgr button:disabled{opacity:.5;cursor:default}
   #fgr .row{display:flex;gap:6px;flex-wrap:wrap;align-items:center;margin-bottom:8px}
+  #fgr button.btn,#fgr select{height:30px}
   #fgr .status{font-size:12px;opacity:.85;margin-bottom:6px;min-height:1.3em}
   #fgr .prog{height:4px;background:#3a3835;border-radius:2px;margin-bottom:8px;overflow:hidden}
   #fgr .prog i{display:block;height:100%;background:#81b64c;width:0}
@@ -2409,6 +2410,7 @@ const FGR = (() => {
   #fgr-evalbar b{position:absolute;left:0;right:0;font:700 8px/1 system-ui;text-align:center;color:#888}
   #fgr-overlay{position:fixed;z-index:2147482998;pointer-events:none}`;
   function injectCss() { if ($('#fgr-css')) return; const s = document.createElement('style'); s.id = 'fgr-css'; s.textContent = CSS; document.head.appendChild(s); }
+  const VERDICT = { brilliant: 'brilliant', great: 'a great move', best: 'best', excellent: 'excellent', good: 'good', book: 'a book move', inaccuracy: 'an inaccuracy', mistake: 'a mistake', miss: 'a miss', blunder: 'a blunder' };
   const icon = (cls, title) => (cls ? `<span class="ic" style="background:${FGR.META[cls].c}" title="${esc(title || FGR.META[cls].label)}">${FGR.META[cls].sym}</span>` : '');
   function makePanel(title) {
     injectCss();
@@ -2653,9 +2655,10 @@ const FGR = (() => {
       const scroll = body.scrollTop;
       body.innerHTML = `
         <div class="row">
-          <button class="btn" data-a="run" ${st.running || st.done === st.fens.length ? 'disabled' : ''}>${st.done ? 'Continue' : 'Analyse'}</button>
-          <button class="btn sec" data-a="pause" ${st.running ? '' : 'disabled'}>Pause</button>
-          <select data-s="depthPreset" title="Depth">${Object.entries(DEPTHS).map(([k, v]) => `<option value="${k}" ${S.depthPreset === k ? 'selected' : ''}>${k} · d${v}</option>`).join('')}</select>
+          ${st.done < st.fens.length ? `<button class="btn" data-a="run" ${st.running ? 'disabled' : ''}>${st.done ? 'Continue' : 'Analyse'}</button>
+          <button class="btn sec" data-a="pause" ${st.running ? '' : 'disabled'}>Pause</button>` : ''}
+          <select data-s="depthPreset" title="Engine depth">${Object.entries(DEPTHS).map(([k, v]) => `<option value="${k}" ${S.depthPreset === k ? 'selected' : ''}>${k} · d${v}</option>`).join('')}</select>
+          <span style="flex:1"></span>
           <button class="btn sec" data-a="pgn" title="Copy annotated PGN">Copy PGN</button>
           <button class="btn sec" data-a="pgnfile" title="Download annotated PGN">⬇</button>
         </div>
@@ -2715,7 +2718,7 @@ const FGR = (() => {
       const alts = m.alts.map((a) => `<tr><td class="pv">${esc(a.san)}${a.uci === m.uci ? ' <span class="muted">(played)</span>' : ''}</td><td>${wpov(a.cp)}</td><td class="pv" style="text-align:left">${esc(a.pv.slice(1, 6).join(' '))}</td></tr>`).join('');
       const bad = ['inaccuracy', 'mistake', 'miss', 'blunder'].includes(m.cls);
       return `<div class="card">
-        <div class="t">${icon(m.cls)}<span style="color:${meta.c}">${m.moveNo}${m.color === 'w' ? '.' : '…'} ${esc(m.san)} is ${/^[aeiou]/i.test(meta.label) ? 'an' : 'a'} ${meta.label.toLowerCase()} move</span></div>
+        <div class="t">${icon(m.cls)}<span style="color:${meta.c}">${m.moveNo}${m.color === 'w' ? '.' : '…'} ${esc(m.san)} is ${VERDICT[m.cls]}</span></div>
         <div style="margin:4px 0">${esc(m.reason)}</div>
         <div class="muted">Eval ${wpov(m.bestCp)} → ${wpov(m.afterCp)} · Win% ${m.winBest.toFixed(0)} → ${m.winAfter.toFixed(0)}${m.loss > 0.05 ? ` (−${m.loss.toFixed(1)})` : ''} · depth ${m.depth || '?'}
           ${m.clock != null ? ` · clock ${fmtClock(m.clock)}${m.spent != null ? `, spent ${m.spent.toFixed(1)}s` : ''}` : ''}${m.timeFlag ? ` <b class="warn">${m.timeFlag === 'fast' ? 'fast move' : 'time trouble'}</b>` : ''}</div>
