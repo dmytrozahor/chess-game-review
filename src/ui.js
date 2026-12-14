@@ -134,27 +134,55 @@
     }
     throw new Error('No engine could be started: ' + errs.join(' | '));
   }
+  // A position the engine can safely search: one king each, no pawns on the back ranks, side not to move not in check.
+  function fenOk(fen) {
+    try {
+      const f = fen.split(' ');
+      if (f.length < 4 || (f[0].match(/K/g) || []).length !== 1 || (f[0].match(/k/g) || []).length !== 1) return false;
+      const rows = f[0].split('/');
+      if (rows.length !== 8 || /[pP]/.test(rows[0]) || /[pP]/.test(rows[7])) return false;
+      const c = new Chess(fen);
+      if (placeOf(c.fen()) !== f[0]) return false;
+      const flipped = new Chess([f[0], f[1] === 'w' ? 'b' : 'w', f[2], '-', 0, 1].join(' '));
+      return !flipped.in_check();
+    } catch (e) { return false; }
+  }
+  const softTimeout = (d) => (d <= 12 ? 15000 : d <= 16 ? 45000 : 120000);
   class Engine {
     constructor(tr) {
-      this.tr = tr; this.mpv = 0; this.listener = null; this.q = Promise.resolve();
+      this.tr = tr; this.mpv = 0; this.listener = null; this.q = Promise.resolve(); this.dead = false; this.cur = null;
       tr.onLine((l) => { if (this.listener) this.listener(l); });
       tr.send('setoption name Hash value 32');
     }
+    // Every search has a watchdog: "stop" after a soft timeout, and if the engine still doesn't answer, it is shut down
+    // (the pool replaces it). A dead engine answers every queued job immediately, so nothing waits forever.
     analyse(fen, d, multipv) {
       const job = () => new Promise((res) => {
         const col = FGR.uciCollector();
-        this.listener = (l) => { col.feed(l); if (l.startsWith('bestmove')) { this.listener = null; res(col.result()); } };
+        if (this.dead || !fenOk(fen)) { res({ depth: 0, lines: [] }); return; }
+        let done = false, t1 = null, t2 = null;
+        const finish = () => { if (done) return; done = true; clearTimeout(t1); clearTimeout(t2); this.listener = null; this.cur = null; res(col.result()); };
+        this.cur = finish;
+        this.listener = (l) => { col.feed(l); if (l.startsWith('bestmove')) finish(); };
         if (this.mpv !== multipv) { this.tr.send('setoption name MultiPV value ' + multipv); this.mpv = multipv; }
         this.tr.send('position fen ' + fen);
         this.tr.send('go depth ' + d);
+        t1 = setTimeout(() => this.tr.send('stop'), softTimeout(d));
+        t2 = setTimeout(() => { log('engine did not answer, replacing it'); this.stop(); }, softTimeout(d) + 4000);
       });
       return (this.q = this.q.then(job));
     }
-    newGame() { this.tr.send('ucinewgame'); }
-    stop() { this.tr.close(); }
+    newGame() { if (!this.dead && !this.cur) this.tr.send('ucinewgame'); }
+    stop() { this.dead = true; try { this.tr.close(); } catch (e) { /* already gone */ } if (this.cur) this.cur(); }
+  }
+  function resetEngines() {
+    pool.forEach((e) => e.stop()); pool = [];
+    for (const pr of [levelEngine, auxPromise]) if (pr) pr.then((e) => e.stop()).catch(() => {});
+    levelEngine = null; levelSet = null; auxPromise = null;
   }
   let pool = [];
   async function getPool(n) {
+    pool = pool.filter((e) => !e.dead);
     while (pool.length < n) pool.push(new Engine(await createTransport()));
     return pool.slice(0, n);
   }
@@ -205,6 +233,7 @@
       while (k < todo.length && !(shouldStop && shouldStop())) {
         const i = todo[k++];
         const r = await e.analyse(fens[i], d, multipvAt ? multipvAt(i) : 3);
+        if (!r.lines.length) continue; // engine stopped or position not searchable: retried by the next run
         an[i] = { depth: r.depth, lines: r.lines.map((l) => ({ uci: l.uci, cp: l.cp, pv: l.pv.slice(0, 10) })) };
         if (!multipvAt || multipvAt(i) === 3) FEN_CACHE.set(fens[i] + '|' + d, an[i]);
         onPos && onPos(i, an);
@@ -743,6 +772,14 @@
       st.moves = FGR.classifyGame(Chess, { plies: st.plies }, st.an, thresholds(), st.headers.SetUp === '1' ? null : BOOK);
       st.summary = FGR.summarize(st.moves, st.an, st.clocks, st.headers.TimeControl, st.fens[0].split(' ')[1]);
     }
+    async function forceRestart() {
+      setStatus('Restarting the engine…');
+      st.stop = true;
+      resetEngines();
+      for (let k = 0; k < 50 && st.running; k++) await sleep(100);
+      st.running = false; st.retries = 0;
+      run();
+    }
     async function run() {
       if (st.running) return;
       st.running = true; st.stop = false; render();
@@ -758,7 +795,8 @@
         reclassify();
         if (key()) await idb.set(key(), { an: st.an, ts: Date.now() });
         if (st.done === st.fens.length) computeLevels();
-        setStatus(st.done === st.fens.length ? `${live ? 'Up to date' : 'Done'} · depth ${effDepth()} · ${engineSource}` : 'Paused.');
+        setStatus(st.done === st.fens.length ? `${live ? 'Up to date' : 'Done'} · depth ${effDepth()} · ${engineSource}` : st.stop ? 'Paused.' : 'Some positions were not analysed — retrying…');
+        if (st.done < st.fens.length && !st.stop && (st.retries = (st.retries || 0) + 1) <= 3) setTimeout(() => { st.running = false; run(); }, 1500);
       } catch (e) { console.error('[fgr]', e); setStatus('Error: ' + e.message); }
       st.running = false; render();
     }
@@ -799,6 +837,7 @@
           <select data-s="depthPreset" title="Engine depth">${Object.entries(DEPTHS).map(([k, v]) => `<option value="${k}" ${S.depthPreset === k ? 'selected' : ''}>${k} · d${v}</option>`).join('')}</select>
           <select data-s="level" title="Training level: compare your moves with what a player of this rating would play"><option value="0" ${!+S.level ? 'selected' : ''}>level: off</option>${LEVELS.map((l) => `<option value="${l}" ${+S.level === l ? 'selected' : ''}>level ${l}</option>`).join('')}</select>
           <span style="flex:1"></span>
+          <button class="btn sec" data-a="force" title="Force analysis: restart the engine and analyse every position that is still missing">↻ Force</button>
           <button class="btn sec" data-a="pgn" title="Copy annotated PGN">Copy PGN</button>
           <button class="btn sec" data-a="pgnfile" title="Download annotated PGN">⬇</button>
         </div>
@@ -959,6 +998,7 @@
 
     // ---- board overlay: arrows, classification icon, eval bar ----
     function cleanupOverlay() { if (overlay) overlay.remove(); if (bar) bar.remove(); overlay = bar = null; }
+    function removeStrays() { document.querySelectorAll('#fgr-overlay, #fgr-evalbar').forEach((el) => { if (el !== overlay && el !== bar) el.remove(); }); }
     function sqXY(sq, flipped) {
       const f = 'abcdefgh'.indexOf(sq[0]), r = +sq[1];
       const x = flipped ? 7 - f : f, y = flipped ? r - 1 : 8 - r;
@@ -974,6 +1014,7 @@
     }
     function paintOverlay() {
       if (!alive(myGen) || !root || !document.body.contains(root)) { cleanupOverlay(); return; }
+      removeStrays();
       const board = findBoard();
       if (!board || !st.moves) { cleanupOverlay(); return; }
       const r = board.getBoundingClientRect();
@@ -1092,7 +1133,7 @@
       v.state = 'done';
       if (st.varPos === v) render(true);
     }
-    const onView = () => paintOverlay();
+    function onView() { paintOverlay(); }
     function startTracking() {
       const iv = setInterval(() => tick(), 350);
       const tick = () => {
@@ -1123,6 +1164,7 @@
       const a = t.dataset.a;
       if (a === 'run') run();
       if (a === 'pause') { st.stop = true; setStatus('Pausing…'); }
+      if (a === 'force') { st.cursor = null; forceRestart(); }
       if (a === 'prevErr') stepErr(-1);
       if (a === 'nextErr') stepErr(1);
       if (a === 'pgn' || a === 'pgnfile') {
