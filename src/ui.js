@@ -298,7 +298,11 @@
   #fgr .grid2{display:grid;grid-template-columns:1fr 80px;gap:4px 8px;align-items:center}
   #fgr .warn{color:#f7c045}
   .fgr-badge{display:inline-flex;align-items:center;justify-content:center;width:15px;height:15px;border-radius:50%;color:#fff;font:800 8.5px/1 system-ui,sans-serif;margin:0 3px;vertical-align:middle;flex:none;pointer-events:auto}
-  .fgr-badge.fgr-rt{width:auto;min-width:15px;padding:0 3px;border-radius:7px;font-size:8px;letter-spacing:-.2px}
+  .fgr-badge.fgr-rt{width:auto;min-width:15px;padding:0 3px;border-radius:7px;font-size:8px;letter-spacing:-.3px;gap:1px}
+  .fgr-node{display:inline-flex !important;flex-wrap:wrap;align-items:center;min-width:8.2em;max-width:100%;box-sizing:border-box;row-gap:1px}
+  .fgr-tags{display:inline-flex;align-items:center;gap:2px;margin-left:auto;padding-left:4px;flex:none}
+  .fgr-tags .fgr-badge{margin:0}
+  .fgr-lvarrow{font-style:normal;font-size:8px;margin-left:1px}
   #fgr-evalbar{position:fixed;z-index:2147482999;width:16px;border-radius:3px;overflow:hidden;background:#403d39;pointer-events:none;box-shadow:0 0 0 1px rgba(0,0,0,.4)}
   #fgr-evalbar i{position:absolute;left:0;right:0;bottom:0;background:#f0f0f0;transition:height .25s}
   #fgr-evalbar b{position:absolute;left:0;right:0;font:700 8px/1 system-ui;text-align:center;color:#888}
@@ -729,11 +733,11 @@
       try {
         for (const m of st.moves) {
           if (!document.body.contains(root)) break;
-          if (m.color !== me || !m.cls || m.forced || m.cls === 'book') continue;
+          if (!m.cls || m.forced || m.cls === 'book') continue;
           const r = st.level[m.ply] || (st.level[m.ply] = {});
           if (S.moveRatings && r.idx === undefined) Object.assign(r, await rateMove(m));
           const L = +S.level;
-          if (L && !r[L]) { const ls = await levelStats(m.ply, L); r[L] = { rows: ls.rows, total: ls.total, levelWin: ls.levelWin }; }
+          if (L && m.color === me && !r[L]) { const ls = await levelStats(m.ply, L); r[L] = { rows: ls.rows, total: ls.total, levelWin: ls.levelWin }; }
           if (lk) idb.set(lk, st.level);
           render(true);
         }
@@ -743,7 +747,7 @@
     }
     function levelTag(ply) {
       const r = st.level[ply], L = +S.level;
-      if (!r || !L) return null;
+      if (!r || !L || !st.moves[ply] || st.moves[ply].color !== myColor()) return null;
       if (!r[L]) return null;
       const played = st.moves[ply].winAfter;
       if (r[L].levelWin - played >= 5) return 'below';                       // clearly worse than a typical player of your level
@@ -751,12 +755,18 @@
       return played - r[L].levelWin >= 5 ? 'above' : 'at';
     }
     function lvBadgeRaw(t) { return `<span class="ic" style="background:${LV[t].c}">${LV[t].sym}</span>`; }
+    // compact label for the move list: 800, 1.2k, 2.4k+, <800
+    function shortLabel(r) { if (r.idx < 0) return '<' + LEVELS[0]; const v = LEVELS[Math.min(r.idx, LEVELS.length - 1)]; return (v >= 1000 ? (v / 1000).toFixed(1) + 'k' : String(v)) + (r.idx >= LEVELS.length ? '+' : ''); }
     function rtTitle(r) { return r.idx < 0 ? `Weaker than what a typical ${LEVELS[0]} player plays here` : r.idx >= LEVELS.length ? `Most ${LEVELS[LEVELS.length - 1]} players miss a move this good` : `Most players from ~${r.label} find a move this good`; }
     function rtBadge(ply) { const r = S.moveRatings && st.level[ply]; return r && r.label ? `<span class="ic" style="background:${ratingColor(r.idx)};font-size:9px" title="${rtTitle(r)}">${r.label}</span>` : ''; }
-    function lvBadge(ply) { const t = levelTag(ply); if (!t) return rtBadge(ply); const v = LV[t]; return `${rtBadge(ply)}<span class="ic" style="background:${v.c}" title="${v.t} the ${S.level} level">${v.sym}</span>`; }
+    function lvBadge(ply) {
+      const r = S.moveRatings && st.level[ply] && st.level[ply].label ? st.level[ply] : null, t = levelTag(ply);
+      if (!r && !t) return '';
+      return `<span class="ic" style="background:${r ? ratingColor(r.idx) : LV[t].c};font-size:9px" title="${esc([r ? rtTitle(r) : '', t ? `${LV[t].t} your ${S.level} level` : ''].filter(Boolean).join(' · '))}">${r ? esc(shortLabel(r)) : ''}${t ? ' ' + LV[t].sym : ''}</span>`;
+    }
     function levelBlock(m) {
-      if ((!S.moveRatings && !+S.level) || m.color !== myColor()) return '';
-      const r = st.level[m.ply], L = +S.level;
+      if (!S.moveRatings && !(+S.level && m.color === myColor())) return '';
+      const r = st.level[m.ply], L = m.color === myColor() ? +S.level : 0;
       if (!r || (S.moveRatings && r.idx === undefined) || (L && !r[L])) return m.forced || m.cls === 'book' ? '' : `<div class="muted" style="margin-top:4px">${st.levelBusy ? 'Estimating the rating of this move…' : ''}</div>`;
       const t = levelTag(m.ply), v = t ? LV[t] : null;
       return `<div style="margin-top:6px;padding-top:6px;border-top:1px solid #33312e">
@@ -968,33 +978,29 @@
     }
 
     // ---- badges in chess.com's move list (re-applied when their list re-renders) ----
+    // Badges in chess.com's move list: one right-aligned container per move (classification + rating/level pill),
+    // so they line up in a column whatever the length of the move.
     function paintBadges() {
       const nodes = moveNodes();
       if (!nodes || !st.moves) return;
       for (const [ply, el] of nodes) {
         const m = st.moves[ply];
-        let b = el.querySelector(':scope > .fgr-badge');
-        if (!S.badges || !m || !m.cls) { if (b) b.remove(); continue; }
+        let box = el.querySelector(':scope > .fgr-tags');
+        el.querySelectorAll(':scope > .fgr-badge').forEach((x) => x.remove()); // badges of older builds
+        if (!S.badges || !m || !m.cls) { if (box) box.remove(); el.classList.remove('fgr-node'); continue; }
+        el.classList.add('fgr-node');
+        if (!box) { box = document.createElement('span'); box.className = 'fgr-tags'; el.appendChild(box); }
         const meta = FGR.META[m.cls];
-        if (!b) { b = document.createElement('span'); b.className = 'fgr-badge'; el.appendChild(b); }
-        if (b.dataset.c !== m.cls) { b.dataset.c = m.cls; b.style.background = meta.c; b.textContent = meta.sym; b.title = `${meta.label} — ${m.reason}`; }
-        const r = st.level[ply];
-        let rb = el.querySelector(':scope > .fgr-rt');
-        if (!(S.moveRatings && r && r.label)) { if (rb) rb.remove(); }
-        else {
-          if (!rb) { rb = document.createElement('span'); rb.className = 'fgr-badge fgr-rt'; el.appendChild(rb); }
-          if (rb.textContent !== r.label) { rb.textContent = r.label; rb.style.background = ratingColor(r.idx); rb.title = rtTitle(r); }
-        }
-        let lb = el.querySelector(':scope > .fgr-lv');
+        const r = S.moveRatings && st.level[ply] && st.level[ply].label ? st.level[ply] : null;
         const t = levelTag(ply);
-        if (!t) { if (lb) lb.remove(); }
-        else {
-          if (!lb) { lb = document.createElement('span'); lb.className = 'fgr-badge fgr-lv'; el.appendChild(lb); }
-          const v = LV[t];
-          if (lb.dataset.t !== t) { lb.dataset.t = t; lb.style.background = v.c; lb.textContent = v.sym; lb.title = `${v.t} the ${S.level} level`; }
-        }
+        const sig = [m.cls, r ? r.label : '', t || ''].join('|');
+        if (box.dataset.sig === sig) continue;
+        box.dataset.sig = sig;
+        box.innerHTML = `<span class="fgr-badge" style="background:${meta.c}" title="${esc(meta.label + ' — ' + m.reason)}">${esc(meta.sym)}</span>`
+          + (r || t ? `<span class="fgr-badge fgr-rt" style="background:${r ? ratingColor(r.idx) : LV[t].c}" title="${esc([r ? rtTitle(r) : '', t ? `${LV[t].t} your ${S.level} level` : ''].filter(Boolean).join(' · '))}">${r ? esc(shortLabel(r)) : ''}${t ? `<i class="fgr-lvarrow" style="color:${t === 'at' ? '#ddd' : '#fff'}">${LV[t].sym}</i>` : ''}</span>` : '');
       }
     }
+
 
     // ---- board overlay: arrows, classification icon, eval bar ----
     function cleanupOverlay() { if (overlay) overlay.remove(); if (bar) bar.remove(); overlay = bar = null; }
