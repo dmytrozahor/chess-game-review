@@ -3,6 +3,7 @@
   'use strict';
     const BOOK = FGR.loadBook(FGR_BOOK_RAW);
   const ATTEMPTS = {}; // retries per game id while waiting for a finished game
+  const FEN_CACHE = new Map(); // position|depth -> analysis, shared by all reviews on this page
   const VERSION = '1.0.0';
   const log = (...a) => console.log('[fgr]', ...a);
   const esc = (s) => String(s == null ? '' : s).replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
@@ -14,7 +15,7 @@
   const SDEF = Object.assign({}, FGR.DEFAULTS, {
     me: '', depthPreset: 'normal', workers: Math.max(1, Math.min(4, (navigator.hardwareConcurrency || 2) - 1)),
     arrows: true, threat: true, evalBar: true, badges: true, jumpBoard: true, onlyMine: false,
-    engineUrl: '', batchMode: 'fast', orientation: 'auto', autoBril: true, autoBrilN: 20,
+    engineUrl: '', batchMode: 'fast', orientation: 'auto', autoBril: true, autoBrilN: 20, liveBots: false, level: 0, moveRatings: true,
   });
   const lsGet = (k, d) => { try { const v = localStorage.getItem(k); return v ? JSON.parse(v) : d; } catch (e) { return d; } };
   const lsSet = (k, v) => { try { localStorage.setItem(k, JSON.stringify(v)); } catch (e) { log('localStorage write failed', e); } };
@@ -158,11 +159,40 @@
     return pool.slice(0, n);
   }
 
+  // ---- training level: what would a player of a given rating play here? ----
+  // Stockfish's own strength limiter (UCI_Elo >= 1320, Skill Level below), sampled several times per position.
+  const LEVELS = [800, 1000, 1200, 1400, 1600, 1800, 2000, 2200, 2400];
+  const LEVEL_SAMPLES = 4;
+  // weaker levels see fewer moves ahead: a simple model of human tactical vision on top of Stockfish's strength limiter
+  const LEVEL_DEPTH = { 800: 1, 1000: 2, 1200: 3, 1400: 4, 1600: 5, 1800: 6, 2000: 8, 2200: 10, 2400: 12 };
+  const LEVEL_CACHE = new Map(); // fen|level -> {rows,total,levelWin}
+  const LV = { above: { sym: '▲', c: '#a970ff', t: 'above' }, at: { sym: '≈', c: '#8b8987', t: 'at' }, below: { sym: '▼', c: '#e0703a', t: 'below' } };
+  const ratingColor = (idx) => (idx < 0 ? '#5d5a55' : ['#6b6965', '#6b6965', '#4a7fb5', '#4a7fb5', '#3f6fd8', '#5c5cd6', '#7a52d9', '#9446d4', '#a970ff', '#26c2a3'][idx]);
+  let levelEngine = null, levelSet = null;
+  async function levelSample(fen, level) {
+    if (!levelEngine) levelEngine = createTransport().then((tr) => new Engine(tr));
+    const eng = await levelEngine;
+    if (levelSet !== level) {
+      if (level >= 1320) { eng.tr.send('setoption name Skill Level value 20'); eng.tr.send('setoption name UCI_LimitStrength value true'); eng.tr.send('setoption name UCI_Elo value ' + level); }
+      else { eng.tr.send('setoption name UCI_LimitStrength value false'); eng.tr.send('setoption name Skill Level value ' + (level <= 800 ? 0 : level <= 1000 ? 1 : 3)); }
+      levelSet = level;
+    }
+    const counts = {};
+    for (let k = 0; k < LEVEL_SAMPLES; k++) {
+      eng.newGame();
+      const r = await eng.analyse(fen, LEVEL_DEPTH[level] || 10, 1);
+      const u = r.lines[0] ? r.lines[0].uci : null;
+      if (u) counts[u] = (counts[u] || 0) + 1;
+    }
+    return Object.entries(counts).sort((a, b) => b[1] - a[1]);
+  }
+
   // Analyse all positions of a game; `existing` = partial array (resume). multipvAt(i) lets fast mode skip MultiPV.
   async function analysePositions(fens, terminal, d, existing, multipvAt, onPos, shouldStop) {
     const an = existing ? existing.slice() : new Array(fens.length).fill(null);
     const todo = [];
     for (let i = 0; i < fens.length; i++) {
+      if (!an[i] && FEN_CACHE.has(fens[i] + '|' + d)) { an[i] = FEN_CACHE.get(fens[i] + '|' + d); onPos && onPos(i, an); }
       if (an[i]) continue;
       if (i === fens.length - 1 && terminal) { an[i] = { terminal }; onPos && onPos(i, an); continue; }
       todo.push(i);
@@ -175,6 +205,7 @@
         const i = todo[k++];
         const r = await e.analyse(fens[i], d, multipvAt ? multipvAt(i) : 3);
         an[i] = { depth: r.depth, lines: r.lines.map((l) => ({ uci: l.uci, cp: l.cp, pv: l.pv.slice(0, 10) })) };
+        if (!multipvAt || multipvAt(i) === 3) FEN_CACHE.set(fens[i] + '|' + d, an[i]);
         onPos && onPos(i, an);
       }
     }));
@@ -235,6 +266,7 @@
   #fgr .grid2{display:grid;grid-template-columns:1fr 80px;gap:4px 8px;align-items:center}
   #fgr .warn{color:#f7c045}
   .fgr-badge{display:inline-flex;align-items:center;justify-content:center;width:15px;height:15px;border-radius:50%;color:#fff;font:800 8.5px/1 system-ui,sans-serif;margin:0 3px;vertical-align:middle;flex:none;pointer-events:auto}
+  .fgr-badge.fgr-rt{width:auto;min-width:15px;padding:0 3px;border-radius:7px;font-size:8px;letter-spacing:-.2px}
   #fgr-evalbar{position:fixed;z-index:2147482999;width:16px;border-radius:3px;overflow:hidden;background:#403d39;pointer-events:none;box-shadow:0 0 0 1px rgba(0,0,0,.4)}
   #fgr-evalbar i{position:absolute;left:0;right:0;bottom:0;background:#f0f0f0;transition:height .25s}
   #fgr-evalbar b{position:absolute;left:0;right:0;font:700 8px/1 system-ui;text-align:center;color:#888}
@@ -273,6 +305,8 @@
     const num = (k, label, step) => `<label>${label}</label><input data-s="${k}" type="number" step="${step || 1}" value="${esc(S[k])}">`;
     return `<details><summary>Settings &amp; method</summary>
       <div class="row">Your chess.com username <input data-s="me" value="${esc(S.me)}" placeholder="e.g. dzahorodnij" style="flex:1"></div>
+      <div class="row"><label><input type="checkbox" data-s="liveBots" ${S.liveBots ? 'checked' : ''}> Live analysis while playing against chess.com <b>bots</b> (labels, eval bar, best move). Never in games against people.</label></div>
+      <div class="row"><label><input type="checkbox" data-s="moveRatings" ${S.moveRatings ? 'checked' : ''}> Estimate the rating each of my moves corresponds to (badge next to the classification)</label></div>
       <div class="row">Depth <select data-s="depthPreset">${Object.entries(DEPTHS).map(([k, v]) => `<option value="${k}" ${S.depthPreset === k ? 'selected' : ''}>${k} (${v})</option>`).join('')}</select>
         Engines in parallel <input data-s="workers" type="number" min="1" max="8" value="${S.workers}" style="width:52px"></div>
       ${extra || ''}
@@ -330,12 +364,42 @@
     const old = document.getElementById('fgr'); if (old) old.remove();
     ['fgr-overlay', 'fgr-evalbar'].forEach((x) => { const el = document.getElementById(x); if (el) el.remove(); });
     document.querySelectorAll('.fgr-badge').forEach((b) => b.remove());
-    if (/^\/(play|puzzles|puzzle|lessons|live)(\/|$)/.test(location.pathname)) return; // never during play / puzzles
+    if (/^\/play\/computer(\/|$)/.test(location.pathname)) { liveBotPage(); return; } // bots only, and only if switched on
+    if (/^\/(play|puzzles|puzzle|lessons|live)(\/|$)/.test(location.pathname)) return; // never during play against people / puzzles
     const gm = location.pathname.match(/^\/(analysis\/)?game\/(live|daily|computer)\/([\w-]+)/);
     const mm = location.pathname.match(/^\/member\/([^/?#]+)\/?$/i);
     const fail = (e) => console.error('[fgr] startup failed', e && e.stack ? e.stack : e);
-    if (gm) gamePage(gm[2], gm[3], !!gm[1], gen).catch(fail);
+    if (gm && gm[2] === 'computer' && !gm[1] && S.liveBots) liveBotPage();
+    else if (gm) gamePage(gm[2], gm[3], !!gm[1], gen).catch(fail);
     else if (mm) profilePage(decodeURIComponent(mm[1]), gen).catch(fail);
+  }
+  // Live analysis while playing against chess.com bots (switch in Settings, off by default).
+  // Never used for games against people: only /play/computer and /game/computer pages get here.
+  let liveLoop = 0;
+  function liveBotPage() {
+    const path = location.pathname, me = ++liveLoop;
+    if (!S.liveBots) {
+      if (!lsGet('fgr:hideBotPill', false)) pill('Live analysis against bots is off.', () => { S.liveBots = true; saveSettings(); lastPath = null; route(); }, 'Turn on');
+      return;
+    }
+    let lastMoves = null;
+    const tick = () => {
+      if (me !== liveLoop || location.pathname !== path || !S.liveBots) return;
+      let g = null;
+      try { g = readFinishedGameFromPage(true); } catch (e) { log('live read failed', e.message); }
+      const moves = g && !g.error ? g.pgn.split('\n\n')[1] : null;
+      if (g && g.error) log('live:', g.error);
+      if (g && !g.error && moves !== lastMoves) {
+        log('live: position changed, analysing new moves');
+        lastMoves = moves;
+        const old = document.getElementById('fgr'); if (old) old.remove();
+        ['fgr-overlay', 'fgr-evalbar', 'fgr-pill'].forEach((x) => { const el = document.getElementById(x); if (el) el.remove(); });
+        gen++;
+        gamePage('computer', 'live', false, gen, { liveGame: g }).catch((e) => console.error('[fgr] live', e));
+      }
+      setTimeout(tick, 1000);
+    };
+    tick();
   }
   route();
   setInterval(route, 1000);
@@ -359,12 +423,13 @@
   }
   // Reads a FINISHED game from the move list (bot games only; those are not in the public archive).
   // Returns null while no result is shown, {error} if the moves can't be read, else an API-like game object.
-  function readFinishedGameFromPage() {
+  function readFinishedGameFromPage(allowUnfinished) {
     const nodes = moveNodes();
     if (!nodes || !nodes.size) return null;
     const sans = [...nodes.entries()].sort((a, b) => a[0] - b[0]).map(([, el]) => {
       const fig = el.querySelector('[data-figurine]');
-      const txt = (el.textContent || '').replace(/\s+/g, '').replace(/[?!]+$/, '');
+      const clean = el.cloneNode(true); clean.querySelectorAll('.fgr-badge').forEach((b) => b.remove());
+      const txt = (clean.textContent || '').replace(/\s+/g, '').replace(/[?!]+$/, '');
       return fig && !/^[KQRBN]/.test(txt) ? fig.getAttribute('data-figurine') + txt : txt;
     }).filter((x) => x && !/^(1-0|0-1|1\/2-1\/2|½-½|\*)$/.test(x));
     const c = new Chess();
@@ -375,6 +440,7 @@
     let result = shown ? shown.trim().replace('½-½', '1/2-1/2') : null;
     if (!result && c.in_checkmate()) result = c.turn() === 'w' ? '0-1' : '1-0';
     if (!result && (c.in_stalemate() || c.insufficient_material() || c.in_threefold_repetition())) result = '1/2-1/2';
+    if (!result && allowUnfinished) result = '*';
     if (!result) return null;
     const nameOf = (sel) => { const el = document.querySelector(`${sel} [data-test-element="user-tagline-username"], ${sel} [class*="username"]`); return el ? el.textContent.trim() : null; };
     const flipped = boardFlipped(findBoard());
@@ -385,15 +451,15 @@
     pgn += result;
     return { url: location.href, pgn, rules: 'chess', time_class: 'computer', eco: '', white: { username: white }, black: { username: black } };
   }
-  function pill(text, onRetry) {
+  function pill(text, onRetry, label) {
     injectCss();
     let el = document.getElementById('fgr-pill');
     if (!text) { if (el) el.remove(); return; }
     if (!el) { el = document.createElement('div'); el.id = 'fgr-pill'; document.body.appendChild(el); }
-    el.innerHTML = `<b>★ Free Game Review</b> <span>${esc(text)}</span>${onRetry ? ' <button>Retry now</button>' : ''}<button title="Hide">✕</button>`;
+    el.innerHTML = `<b>★ Free Game Review</b> <span>${esc(text)}</span>${onRetry ? ` <button>${esc(label || 'Retry now')}</button>` : ''}<button title="Hide">✕</button>`;
     const [retry, hide] = el.querySelectorAll('button').length === 2 ? el.querySelectorAll('button') : [null, el.querySelector('button')];
     if (retry) retry.onclick = onRetry;
-    hide.onclick = () => el.remove();
+    hide.onclick = () => { el.remove(); if (label === 'Turn on') lsSet('fgr:hideBotPill', true); };
   }
 
   // ---- chess.com DOM adapters (read-only) ----
@@ -461,23 +527,26 @@
     return nodes ? -1 : null;
   }
 
-  async function gamePage(kind, id, isAnalysis, myGen) {
+  async function gamePage(kind, id, isAnalysis, myGen, opts) {
+    opts = opts || {};
+    const live = !!opts.liveGame && /^\/(play|game)\/computer/.test(location.pathname); // live analysis: bot games only
     let overlay = null, bar = null;
     const fmtClock = (x) => `${Math.floor(x / 60)}:${String(Math.floor(x % 60)).padStart(2, '0')}`;
     // On /game/ pages stay invisible until the public archive confirms the game is finished.
-    let root = isAnalysis ? makePanel('★ Free Game Review') : null;
+    let root = isAnalysis || live ? makePanel(live ? '★ Live analysis · vs bot' : '★ Free Game Review') : null;
     let body = root ? root.querySelector('.body') : null;
     if (body) body.innerHTML = '<div class="status">Checking that this game is finished…</div>';
     const st = {
-      game: null, plies: null, fens: null, terminal: null, an: null, moves: null, summary: null, headers: {}, clocks: [],
+      level: {}, game: null, plies: null, fens: null, terminal: null, an: null, moves: null, summary: null, headers: {}, clocks: [],
       me: null, running: false, stop: false, done: 0, tab: 'review', cursor: null, boardPly: null, filter: S.onlyMine ? 'mine' : 'all', status: 'Checking that this game is finished…', error: null,
     };
-    const key = () => `g:${kind}:${id}:d${depth()}`;
+    const key = () => (live ? null : `g:${kind}:${id}:d${depth()}`);
     const setStatus = (s) => { st.status = s; const el = body && body.querySelector('.status'); if (el) el.textContent = s; };
 
     // ---- 1. Fair-play gate + game data ----
     let g = null;
-    if (kind === 'computer') {
+    if (live) g = opts.liveGame;
+    else if (kind === 'computer') {
       // Games against bots are not in the public archive: read them from the page, but only once the page shows a result.
       const r = readFinishedGameFromPage();
       if (r && r.error) st.error = r.error;
@@ -492,14 +561,14 @@
     } catch (e) { st.error = 'Could not reach api.chess.com: ' + e.message; }
     if (g) {
       const p = FGR.parsePgn(g.pgn);
-      if (!p.headers.Result || p.headers.Result === '*') { st.error = 'The PGN has no result — not reviewing.'; g = null; }
+      if (!live && (!p.headers.Result || p.headers.Result === '*')) { st.error = 'The PGN has no result — not reviewing.'; g = null; }
       else {
         st.game = g; st.headers = p.headers; st.clocks = p.clocks;
         const b = FGR.buildPlies(Chess, p.sans, p.headers.SetUp === '1' && p.headers.FEN ? p.headers.FEN : undefined);
         Object.assign(st, b);
         const me = (S.me || '').toLowerCase();
         st.me = g.white.username.toLowerCase() === me ? 'w' : g.black.username.toLowerCase() === me ? 'b' : null;
-        const cached = await idb.get(key());
+        const cached = key() ? await idb.get(key()) : null;
         st.an = cached && cached.an && cached.an.length === st.fens.length ? cached.an : new Array(st.fens.length).fill(null);
         st.done = st.an.filter(Boolean).length;
         reclassify();
@@ -529,10 +598,92 @@
     }
     root.querySelector('[data-a=close]').onclick = () => { st.stop = true; root.remove(); cleanupOverlay(); };
     bindEvents();
+    if (live) st.cursor = null;
     render();
-    if (st.game && st.done < st.fens.length) run();
+    if (st.game && st.done < st.fens.length) run(); else if (st.game) computeLevels();
     if (st.game) startTracking();
 
+    // Move ratings + training level. For each of your moves: at which rating does a typical player do at least as well?
+    // Stockfish's strength limiter is sampled at a few levels (binary search over 800..2400).
+    function levelKey() { return live ? null : `R3:${kind}:${id}:d${depth()}`; }
+    async function levelStats(ply, L) {
+      const fen = st.fens[ply], ck = fen + '|' + L;
+      if (LEVEL_CACHE.has(ck)) return LEVEL_CACHE.get(ck);
+      const dist = await levelSample(fen, L);
+      const total = dist.reduce((a, [, n]) => a + n, 0) || 1;
+      const rows = [];
+      for (const [uci, n] of dist) {
+        const line = ((st.an[ply] && st.an[ply].lines) || []).find((l) => l.uci === uci);
+        let cp = line ? line.cp : null;
+        if (cp == null) {
+          const c = new Chess(fen); c.move({ from: uci.slice(0, 2), to: uci.slice(2, 4), promotion: uci[4] });
+          const after = c.fen();
+          if (c.in_checkmate()) cp = 10000; else if (c.in_stalemate() || c.insufficient_material()) cp = 0;
+          else { const k2 = after + '|12'; let a = FEN_CACHE.get(k2); if (!a) { const r = await (await getPool(1))[0].analyse(after, 12, 1); a = { lines: r.lines }; FEN_CACHE.set(k2, a); } cp = a.lines && a.lines[0] ? -a.lines[0].cp : 0; }
+        }
+        rows.push([uci, FGR.pvToSan(Chess, fen, [uci])[0], n, cp]);
+      }
+      const res = { rows, total, levelWin: rows.reduce((a, [, , n, cp]) => a + (n / total) * FGR.winPct(cp), 0) };
+      LEVEL_CACHE.set(ck, res);
+      return res;
+    }
+    // Difficulty rating of a move: the lowest level at which most sampled players (>= 50%) find a move at least this good.
+    // "<800": clearly worse than what a typical 800 player plays here. "2400+": most 2400 players miss it.
+    async function rateMove(m) {
+      const played = m.winAfter;
+      const q = async (i) => { const ls = await levelStats(m.ply, LEVELS[i]); return ls.rows.reduce((a, [, , n, cp]) => a + (FGR.winPct(cp) >= played - 1 ? n : 0), 0) / ls.total; };
+      const last = LEVELS.length - 1;
+      if ((await levelStats(m.ply, LEVELS[0])).levelWin - played >= 5) return { idx: -1, label: '<' + LEVELS[0] };
+      if ((await q(0)) >= 0.5) return { idx: 0, label: String(LEVELS[0]) };
+      if ((await q(last)) < 0.5) return { idx: last + 1, label: LEVELS[last] + '+' };
+      let lo = 0, hi = last; // q(lo) < .5 <= q(hi)
+      while (hi - lo > 1) { const mid = (lo + hi) >> 1; if ((await q(mid)) >= 0.5) hi = mid; else lo = mid; }
+      return { idx: hi, label: String(LEVELS[hi]) };
+    }
+    async function computeLevels() {
+      if ((!S.moveRatings && !+S.level) || !st.moves || st.levelBusy) return;
+      st.levelBusy = true;
+      const lk = levelKey();
+      if (lk && !Object.keys(st.level).length) Object.assign(st.level, (await idb.get(lk)) || {});
+      const me = myColor();
+      try {
+        for (const m of st.moves) {
+          if (!document.body.contains(root)) break;
+          if (m.color !== me || !m.cls || m.forced || m.cls === 'book') continue;
+          const r = st.level[m.ply] || (st.level[m.ply] = {});
+          if (S.moveRatings && r.idx === undefined) Object.assign(r, await rateMove(m));
+          const L = +S.level;
+          if (L && !r[L]) { const ls = await levelStats(m.ply, L); r[L] = { rows: ls.rows, total: ls.total, levelWin: ls.levelWin }; }
+          if (lk) idb.set(lk, st.level);
+          render(true);
+        }
+      } catch (e) { log('move ratings failed', e.message); }
+      st.levelBusy = false;
+      render(true);
+    }
+    function levelTag(ply) {
+      const r = st.level[ply], L = +S.level;
+      if (!r || !L) return null;
+      if (!r[L]) return null;
+      const played = st.moves[ply].winAfter;
+      if (r[L].levelWin - played >= 5) return 'below';                       // clearly worse than a typical player of your level
+      if (r.idx !== undefined) return r.idx > LEVELS.indexOf(L) ? 'above' : 'at'; // found a move most players of your level miss
+      return played - r[L].levelWin >= 5 ? 'above' : 'at';
+    }
+    function lvBadgeRaw(t) { return `<span class="ic" style="background:${LV[t].c}">${LV[t].sym}</span>`; }
+    function rtTitle(r) { return r.idx < 0 ? `Weaker than what a typical ${LEVELS[0]} player plays here` : r.idx >= LEVELS.length ? `Most ${LEVELS[LEVELS.length - 1]} players miss a move this good` : `Most players from ~${r.label} find a move this good`; }
+    function rtBadge(ply) { const r = S.moveRatings && st.level[ply]; return r && r.label ? `<span class="ic" style="background:${ratingColor(r.idx)};font-size:9px" title="${rtTitle(r)}">${r.label}</span>` : ''; }
+    function lvBadge(ply) { const t = levelTag(ply); if (!t) return rtBadge(ply); const v = LV[t]; return `${rtBadge(ply)}<span class="ic" style="background:${v.c}" title="${v.t} the ${S.level} level">${v.sym}</span>`; }
+    function levelBlock(m) {
+      if ((!S.moveRatings && !+S.level) || m.color !== myColor()) return '';
+      const r = st.level[m.ply], L = +S.level;
+      if (!r || (S.moveRatings && r.idx === undefined) || (L && !r[L])) return m.forced || m.cls === 'book' ? '' : `<div class="muted" style="margin-top:4px">${st.levelBusy ? 'Estimating the rating of this move…' : ''}</div>`;
+      const t = levelTag(m.ply), v = t ? LV[t] : null;
+      return `<div style="margin-top:6px;padding-top:6px;border-top:1px solid #33312e">
+        ${r.label ? `<div>${rtBadge(m.ply)} <b>Move rating ${r.label}</b> <span class="muted">· ${esc(rtTitle(r))}</span></div>` : ''}
+        ${L && r[L] ? `<div style="margin-top:2px">${lvBadgeRaw(t)} <b style="color:${v.c}">${t === 'at' ? 'At' : t === 'above' ? 'Above' : 'Below'} your ${L} level</b></div>
+        <div class="muted">A ~${L} player here: ${r[L].rows.map(([, san, n]) => `<b>${esc(san)}</b> ${Math.round((100 * n) / r[L].total)}%`).join(' · ')} · expected Win% ${r[L].levelWin.toFixed(0)}, yours ${m.winAfter.toFixed(0)}</div>` : ''}</div>`;
+    }
     function myColor() {
       if (st.me) return st.me;
       return boardFlipped(findBoard()) ? 'b' : 'w';
@@ -551,10 +702,11 @@
           st.an = an; st.done = an.filter(Boolean).length;
           const per = (Date.now() - t0) / Math.max(1, st.done - n0);
           setStatus(`Analysing ${st.done}/${st.fens.length} positions · depth ${depth()} · ~${Math.ceil((per * (st.fens.length - st.done)) / 1000)} s left`);
-          if (Date.now() - lastSave > 1500) { lastSave = Date.now(); reclassify(); idb.set(key(), { an, ts: Date.now() }); render(true); }
+          if (Date.now() - lastSave > 1500) { lastSave = Date.now(); reclassify(); if (key()) idb.set(key(), { an, ts: Date.now() }); render(true); }
         }, () => st.stop);
         reclassify();
-        await idb.set(key(), { an: st.an, ts: Date.now() });
+        if (key()) await idb.set(key(), { an: st.an, ts: Date.now() });
+        if (st.done === st.fens.length) computeLevels();
         setStatus(st.done === st.fens.length ? `Done · depth ${depth()} · ${engineSource}` : 'Paused.');
       } catch (e) { console.error('[fgr]', e); setStatus('Error: ' + e.message); }
       st.running = false; render();
@@ -593,6 +745,7 @@
           ${st.done < st.fens.length ? `<button class="btn" data-a="run" ${st.running ? 'disabled' : ''}>${st.done ? 'Continue' : 'Analyse'}</button>
           <button class="btn sec" data-a="pause" ${st.running ? '' : 'disabled'}>Pause</button>` : ''}
           <select data-s="depthPreset" title="Engine depth">${Object.entries(DEPTHS).map(([k, v]) => `<option value="${k}" ${S.depthPreset === k ? 'selected' : ''}>${k} · d${v}</option>`).join('')}</select>
+          <select data-s="level" title="Training level: compare your moves with what a player of this rating would play"><option value="0" ${!+S.level ? 'selected' : ''}>level: off</option>${LEVELS.map((l) => `<option value="${l}" ${+S.level === l ? 'selected' : ''}>level ${l}</option>`).join('')}</select>
           <span style="flex:1"></span>
           <button class="btn sec" data-a="pgn" title="Copy annotated PGN">Copy PGN</button>
           <button class="btn sec" data-a="pgnfile" title="Download annotated PGN">⬇</button>
@@ -628,6 +781,7 @@
           <button class="btn sec" data-a="prevErr">◀ prev mistake</button><button class="btn sec" data-a="nextErr">next mistake ▶</button>
           <select data-a="filter"><option value="all" ${st.filter === 'all' ? 'selected' : ''}>both sides</option><option value="mine" ${st.filter === 'mine' ? 'selected' : ''}>only ${myColor() === 'w' ? 'White' : 'Black'} (me)</option></select>
         </div>
+        ${+S.level ? (() => { const tags = Object.keys(st.level).map((k) => levelTag(+k)).filter(Boolean); const c = (t) => tags.filter((x) => x === t).length; return `<div class="muted" style="margin-top:6px">Your moves vs. level ${S.level}: ${lvBadgeRaw('above')} ${c('above')} above · ${lvBadgeRaw('at')} ${c('at')} at · ${lvBadgeRaw('below')} ${c('below')} below${st.levelBusy ? ' · sampling…' : ''}</div>`; })() : ''}
         <h4>Key moments</h4><div class="chips">${km}</div>
         <h4>Move classification</h4>
         <table><thead><tr><th></th><th>White</th><th>Black</th></tr></thead><tbody>${rows}</tbody></table>
@@ -666,6 +820,7 @@
         ${m.reply ? `<div class="muted">${bad && !m.isTop ? "Opponent's best reply now" : 'Best reply'}: <span class="pv">${esc(m.reply.san)}</span></div>` : ''}
         <table style="margin-top:4px"><tbody>${alts}</tbody></table>
         ${o.variation && o.played ? `<div class="muted" style="margin-top:4px">In the game: ${esc(o.played)}</div>` : ''}
+        ${o.variation ? '' : levelBlock(m)}
         ${!o.variation && o.ply !== st.boardPly ? `<div style="margin-top:4px"><a href="#" data-goto="${o.ply}">Show this move on the board ↗</a></div>` : ''}
       </div>`;
     }
@@ -687,7 +842,7 @@
     }
     function movesTab(ply) {
       let h = '<div class="mv">';
-      const cell = (m) => (m ? `<span data-ply="${m.ply}" class="${m.ply === ply ? 'cur' : ''}" title="${esc(m.reason || '')}">${icon(m.cls)}${esc(m.san)}</span>` : '<span class="muted">…</span>');
+      const cell = (m) => (m ? `<span data-ply="${m.ply}" class="${m.ply === ply ? 'cur' : ''}" title="${esc(m.reason || '')}">${icon(m.cls)}${esc(m.san)}${lvBadge(m.ply)}</span>` : '<span class="muted">…</span>');
       let i = 0;
       while (i < st.moves.length) {
         const first = st.moves[i];
@@ -727,6 +882,21 @@
         const meta = FGR.META[m.cls];
         if (!b) { b = document.createElement('span'); b.className = 'fgr-badge'; el.appendChild(b); }
         if (b.dataset.c !== m.cls) { b.dataset.c = m.cls; b.style.background = meta.c; b.textContent = meta.sym; b.title = `${meta.label} — ${m.reason}`; }
+        const r = st.level[ply];
+        let rb = el.querySelector(':scope > .fgr-rt');
+        if (!(S.moveRatings && r && r.label)) { if (rb) rb.remove(); }
+        else {
+          if (!rb) { rb = document.createElement('span'); rb.className = 'fgr-badge fgr-rt'; el.appendChild(rb); }
+          if (rb.textContent !== r.label) { rb.textContent = r.label; rb.style.background = ratingColor(r.idx); rb.title = rtTitle(r); }
+        }
+        let lb = el.querySelector(':scope > .fgr-lv');
+        const t = levelTag(ply);
+        if (!t) { if (lb) lb.remove(); }
+        else {
+          if (!lb) { lb = document.createElement('span'); lb.className = 'fgr-badge fgr-lv'; el.appendChild(lb); }
+          const v = LV[t];
+          if (lb.dataset.t !== t) { lb.dataset.t = t; lb.style.background = v.c; lb.textContent = v.sym; lb.title = `${v.t} the ${S.level} level`; }
+        }
       }
     }
 
@@ -786,6 +956,8 @@
         const meta = FGR.META[m.cls];
         if (S.arrows && m.bestUci && !m.isTop && m.cls !== 'book') svg += arrow(m.bestUci.slice(0, 2), m.bestUci.slice(2, 4), flipped, '#81b64c');
         if (S.threat && m.reply && ['inaccuracy', 'mistake', 'miss', 'blunder'].includes(m.cls)) svg += arrow(m.reply.uci.slice(0, 2), m.reply.uci.slice(2, 4), flipped, '#fa412d', true);
+        const LS = !st.varPos && +S.level && st.level[m.ply] && st.level[m.ply][+S.level];
+        if (LS && LS.rows[0] && LS.rows[0][0] !== m.uci && LS.rows[0][0] !== m.bestUci) svg += arrow(LS.rows[0][0].slice(0, 2), LS.rows[0][0].slice(2, 4), flipped, '#a970ff', true);
         const [x, y] = sqXY(m.uci.slice(2, 4), flipped);
         svg += `<circle cx="${x + 34}" cy="${y - 34}" r="19" fill="${meta.c}" stroke="#fff" stroke-width="3"/><text x="${x + 34}" y="${y - 27}" text-anchor="middle" font-size="${meta.sym.length > 1 ? 17 : 21}" font-weight="800" font-family="system-ui,sans-serif" fill="#fff">${esc(meta.sym)}</text>`;
       }
@@ -908,6 +1080,8 @@
         if (st.done < st.fens.length) run();
         return;
       }
+      if (k === 'liveBots') { lastPath = null; route(); return; }
+      if (k === 'level' || k === 'moveRatings') { render(true); computeLevels(); return; }
       if (k === 'me') { const me = S.me.toLowerCase(); if (st.game) st.me = st.game.white.username.toLowerCase() === me ? 'w' : st.game.black.username.toLowerCase() === me ? 'b' : null; }
       if (st.moves) reclassify();
       render(true);

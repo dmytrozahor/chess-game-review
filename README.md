@@ -11,7 +11,7 @@ Everything runs in your browser. The extension reads only the page and chess.com
 
 ## Features
 
-**On a game page** (`/analysis/game/live/<id>`, `/game/live/<id>`, daily games too)
+**On a game page**: live and daily games, games against chess.com bots, and games from a set-up position (odds, custom positions), as soon as they are finished
 
 - **Move classifications** for both sides: Brilliant `!!`, Great `!`, Best, Excellent, Good, Book, Inaccuracy `?!`, Mistake `?`, Miss, Blunder `??`, shown as badges in chess.com's move list
 - **Accuracy** per player, plus accuracy per phase (opening, middlegame, endgame)
@@ -19,6 +19,7 @@ Everything runs in your browser. The extension reads only the page and chess.com
 - **Eval bar** next to the board and an **eval graph** with coloured dots; click the graph to jump to a move
 - **Move card** that follows the move selected on the board: classification, eval before → after, Win% lost, best move with its line, the top 3 engine alternatives, and a one-line reason ("Hangs the knight on f5", "Misses mate in 3", "Only move that holds the balance")
 - **Arrows** on the board: the best move, and for mistakes the opponent's strongest reply
+- **Move rating and training level**: each of your moves gets a rating badge for how hard it was to find (the lowest rating at which most players find a move this good; `<800` = weaker than a typical 800 player's move). Pick a training level (800–2400) to see what a player of that level would play in each position, a dashed arrow for their typical move, and a ▲ / ≈ / ▼ badge for moves above, at or below that level. Uses Stockfish's strength limiter with level-dependent search depth, so it is an approximation of human play, not a human-move model
 - **Your own moves are analysed too**: play an alternative move on the analysis board and it gets its own classification, explanation, best line, arrows and eval bar, next to what was played in the game. You can keep going for several moves
 - **Navigation**: previous/next mistake (optionally only your own), key moments (biggest Win% swings)
 - **Time**: time spent per move from the clock data; mistakes made with under 30 s left or after very fast moves are flagged
@@ -30,6 +31,7 @@ Everything runs in your browser. The extension reads only the page and chess.com
 - **Account** (from chess.com's public profile and stats API, no engine needed): country, joined, last online, followers, membership and league; current and best rating with W/L/D for every time control, puzzle and Puzzle Rush bests; total finished games, games per month, W/D/L, current and best win streak, a rating-history chart per time control, best win, how games are won and lost, most played openings as White and Black with score, most frequent opponents, and activity by weekday
 - **Brilliants** (the [Brilliant Counter](https://github.com/dmytrozahor/chesscom-brilliant-counter) view): brilliants, games, brilliants per 100 games and best period; a Week / Month / Quarter / Year table with win % overall vs. in games with a brilliant; click a period to list all its games with links to each brilliant move and to the review (optionally only games with a brilliant); breakdowns by time control, colour and opening; latest brilliants
 - **Quality**: reviews all your finished games (**fast** mode at depth 12 or **full** mode) and shows, per week/month/quarter/year, games, win %, average accuracy and brilliants, great moves, inaccuracies, mistakes, blunders and misses per game; breakdowns by time control, colour, result, opening (where you blunder most), game phase and time pressure (< 1 min on your clock); worst blunders and lowest/highest accuracy games, each linking to the exact move
+- **Automatic brilliant check**: while the panel is open, your latest games (20 by default) are checked for brilliants in the background. Only moves that leave material en prise go to the engine, so this costs about 1–3 seconds per game
 - Filters (time control, colour, date range), **CSV export** of every classified move, pause and resume
 
 <p align="center"><img src="docs/img/profile-stats.png" alt="Profile page: Account tab with ratings, history and rating chart; Brilliants tab with totals and per-month table" width="900"></p>
@@ -45,7 +47,8 @@ Works in Chrome and other Chromium browsers (Edge, Brave) with Manifest V3.
 
 ## Fair play and what the extension touches
 
-- **Finished games only.** A game is reviewed only after it has been found in the public game archive, which lists finished games only, and its PGN has a result. On `/game/...` pages the extension stays invisible until then. It never runs on `/play`, puzzles or lessons.
+- **Live analysis against bots (optional, off by default).** A switch in Settings turns on analysis *while* you play against chess.com's bots (Play → Computer): every move gets its label as you play, with eval bar and best-move arrow. It is never available in games against people (live, daily or custom challenges).
+- **Finished games only.** A game against a person is reviewed only after it has been found in the public game archive, which lists finished games only, and its PGN has a result. Games against bots are not in the archive; they are read from the page once it shows a result. On `/game/...` pages the extension stays invisible until then. It never runs on `/play`, puzzles or lessons.
 - **Read-only.** It reads the move list, the selected move and the board position from the page. It never moves pieces or clicks chess.com's controls; navigation uses `?move=<ply>` links.
 - **No premium features.** It does not call chess.com's Game Review or any premium endpoint and does not change chess.com's own UI. The review is computed from scratch with its own engine.
 - **Engine:** Stockfish 19 lite (WASM, GPL v3), bundled in the extension and run in an offscreen extension page. If that fails, it falls back to an in-page worker, then to the engine file chess.com serves for its free analysis board.
