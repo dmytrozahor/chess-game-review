@@ -2211,7 +2211,7 @@ const FGR = (() => {
   const SDEF = Object.assign({}, FGR.DEFAULTS, {
     me: '', depthPreset: 'normal', workers: Math.max(1, Math.min(4, (navigator.hardwareConcurrency || 2) - 1)),
     arrows: true, threat: true, evalBar: true, badges: true, jumpBoard: true, onlyMine: false,
-    engineUrl: '', batchMode: 'fast', orientation: 'auto', autoBril: true, autoBrilN: 20, liveBots: false, level: 0, moveRatings: true,
+    engineUrl: '', batchMode: 'fast', orientation: 'auto', autoBril: true, autoBrilN: 20, liveBots: false, level: 0, moveRatings: true, movesBest: false,
   });
   const lsGet = (k, d) => { try { const v = localStorage.getItem(k); return v ? JSON.parse(v) : d; } catch (e) { return d; } };
   const lsSet = (k, v) => { try { localStorage.setItem(k, JSON.stringify(v)); } catch (e) { log('localStorage write failed', e); } };
@@ -2458,6 +2458,8 @@ const FGR = (() => {
   #fgr .mv{display:grid;grid-template-columns:34px 1fr 1fr;gap:2px 6px;font-size:12px}
   #fgr .mv span{cursor:pointer;padding:1px 4px;border-radius:4px;display:flex;gap:4px;align-items:center}
   #fgr .mv span.cur{background:#45423e}
+  #fgr .mv span{flex-wrap:wrap}
+  #fgr .mv em.bm{font-style:normal;color:#81b64c;font-size:11px;font-weight:600;white-space:nowrap}
   #fgr .bar i{display:block;height:8px;border-radius:4px;background:#81b64c}
   #fgr details{margin-top:8px;font-size:12px}
   #fgr .grid2{display:grid;grid-template-columns:1fr 80px;gap:4px 8px;align-items:center}
@@ -3087,8 +3089,13 @@ const FGR = (() => {
         <table style="margin-top:4px"><tbody>${lines.map((l) => { const san = FGR.pvToSan(Chess, v.fen, l.pv, 6); return `<tr><td class="pv">${esc(san[0] || '')}</td><td>${FGR.fmtCp(turn === 'w' ? l.cp : -l.cp)}</td><td class="pv" style="text-align:left">${esc(san.slice(1).join(' '))}</td></tr>`; }).join('')}</tbody></table></div>`;
     }
     function movesTab(ply) {
-      let h = '<div class="mv">';
-      const cell = (m) => (m ? `<span data-ply="${m.ply}" class="${m.ply === ply ? 'cur' : ''}" title="${esc(m.reason || '')}">${icon(m.cls)}${esc(m.san)}${lvBadge(m.ply)}</span>` : '<span class="muted">…</span>');
+      let h = `<label class="row muted"><input type="checkbox" data-s="movesBest" ${S.movesBest ? 'checked' : ''}> Show the best move next to each move</label><div class="mv">`;
+      const best = (m) => {
+        if (!S.movesBest || !m.cls || m.isTop || !m.bestSan || ['best', 'book', 'brilliant', 'great'].includes(m.cls) || m.forced) return '';
+        const w = (cp) => FGR.fmtCp(m.color === 'w' ? cp : -cp);
+        return `<em class="bm" title="Best: ${esc(m.bestSan)} (${w(m.bestCp)}) ${esc(m.bestPv.slice(1, 6).join(' '))} · played ${w(m.afterCp)}">→ ${esc(m.bestSan)}</em>`;
+      };
+      const cell = (m) => (m ? `<span data-ply="${m.ply}" class="${m.ply === ply ? 'cur' : ''}" title="${esc(m.reason || '')}">${icon(m.cls)}${esc(m.san)}${lvBadge(m.ply)}${best(m)}</span>` : '<span class="muted">…</span>');
       let i = 0;
       while (i < st.moves.length) {
         const first = st.moves[i];
