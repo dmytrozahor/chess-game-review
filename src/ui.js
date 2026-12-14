@@ -168,7 +168,8 @@
   const LEVEL_CACHE = new Map(); // fen|level -> {rows,total,levelWin}
   const LV = { above: { sym: '▲', c: '#a970ff', t: 'above' }, at: { sym: '≈', c: '#8b8987', t: 'at' }, below: { sym: '▼', c: '#e0703a', t: 'below' } };
   const ratingColor = (idx) => (idx < 0 ? '#5d5a55' : ['#6b6965', '#6b6965', '#4a7fb5', '#4a7fb5', '#3f6fd8', '#5c5cd6', '#7a52d9', '#9446d4', '#a970ff', '#26c2a3'][idx]);
-  let levelEngine = null, levelSet = null;
+  let levelEngine = null, levelSet = null, auxPromise = null;
+  const auxEngine = () => (auxPromise = auxPromise || createTransport().then((tr) => new Engine(tr)));
   async function levelSample(fen, level) {
     if (!levelEngine) levelEngine = createTransport().then((tr) => new Engine(tr));
     const eng = await levelEngine;
@@ -398,7 +399,7 @@
         gen++;
         gamePage('computer', 'live', false, gen, { liveGame: g }).catch((e) => console.error('[fgr] live', e));
       }
-      setTimeout(tick, 1000);
+      setTimeout(tick, 400);
     };
     tick();
   }
@@ -588,6 +589,7 @@
       me: null, running: false, stop: false, done: 0, tab: 'review', cursor: null, boardPly: null, filter: S.onlyMine ? 'mine' : 'all', status: 'Checking that this game is finished…', error: null,
     };
     const key = () => (live ? null : `g:${kind}:${id}:d${depth()}`);
+    const effDepth = () => (live ? Math.min(depth(), 12) : depth()); // live games: fast labels
     const setStatus = (s) => { st.status = s; const el = body && body.querySelector('.status'); if (el) el.textContent = s; };
 
     // ---- 1. Fair-play gate + game data ----
@@ -666,7 +668,7 @@
           const c = new Chess(fen); c.move({ from: uci.slice(0, 2), to: uci.slice(2, 4), promotion: uci[4] });
           const after = c.fen();
           if (c.in_checkmate()) cp = 10000; else if (c.in_stalemate() || c.insufficient_material()) cp = 0;
-          else { const k2 = after + '|12'; let a = FEN_CACHE.get(k2); if (!a) { const r = await (await getPool(1))[0].analyse(after, 12, 1); a = { lines: r.lines }; FEN_CACHE.set(k2, a); } cp = a.lines && a.lines[0] ? -a.lines[0].cp : 0; }
+          else { const k2 = after + '|12'; let a = FEN_CACHE.get(k2); if (!a) { const r = await (await auxEngine()).analyse(after, 12, 1); a = { lines: r.lines }; FEN_CACHE.set(k2, a); } cp = a.lines && a.lines[0] ? -a.lines[0].cp : 0; }
         }
         rows.push([uci, FGR.pvToSan(Chess, fen, [uci])[0], n, cp]);
       }
@@ -745,7 +747,7 @@
       const t0 = Date.now(); let lastSave = 0; let n0 = st.done;
       try {
         setStatus('Starting engine…');
-        await analysePositions(st.fens, st.terminal, depth(), st.an, null, (i, an) => {
+        await analysePositions(st.fens, st.terminal, effDepth(), st.an, null, (i, an) => {
           st.an = an; st.done = an.filter(Boolean).length;
           const per = (Date.now() - t0) / Math.max(1, st.done - n0);
           setStatus(`Analysing ${st.done}/${st.fens.length} positions · depth ${depth()} · ~${Math.ceil((per * (st.fens.length - st.done)) / 1000)} s left`);
@@ -754,7 +756,7 @@
         reclassify();
         if (key()) await idb.set(key(), { an: st.an, ts: Date.now() });
         if (st.done === st.fens.length) computeLevels();
-        setStatus(st.done === st.fens.length ? `Done · depth ${depth()} · ${engineSource}` : 'Paused.');
+        setStatus(st.done === st.fens.length ? `${live ? 'Up to date' : 'Done'} · depth ${effDepth()} · ${engineSource}` : 'Paused.');
       } catch (e) { console.error('[fgr]', e); setStatus('Error: ' + e.message); }
       st.running = false; render();
     }
@@ -964,6 +966,7 @@
         <polygon points="${ex},${ey} ${hx + px},${hy + py} ${hx - px},${hy - py}" fill="${color}" opacity=".82"/>`;
     }
     function paintOverlay() {
+      if (!alive(myGen) || !root || !document.body.contains(root)) { cleanupOverlay(); return; }
       const board = findBoard();
       if (!board || !st.moves) { cleanupOverlay(); return; }
       const r = board.getBoundingClientRect();
@@ -1082,10 +1085,15 @@
       v.state = 'done';
       if (st.varPos === v) render(true);
     }
+    const onView = () => paintOverlay();
     function startTracking() {
       const iv = setInterval(() => tick(), 350);
       const tick = () => {
-        if (!document.body.contains(root) || !alive(myGen)) { cleanupOverlay(); clearInterval(iv); st.stop = true; return; }
+        if (!document.body.contains(root) || !alive(myGen)) {
+          cleanupOverlay(); clearInterval(iv); st.stop = true; st.levelBusy = true;
+          window.removeEventListener('resize', onView); window.removeEventListener('scroll', onView, true);
+          return;
+        }
         const ply = currentPly(moveNodes());
         if (ply !== st.boardPly) { st.boardPly = ply; if (st.cursor === ply) st.cursor = null; if (st.cursor == null || !S.jumpBoard) st.cursor = null; render(true); }
         else { paintBadges(); paintOverlay(); }
@@ -1094,8 +1102,8 @@
         if (pl && pl === st.lastPl) trackPosition(pl, st.boardPly); // act only once the board is stable for one tick
         st.lastPl = pl;
       };
-      window.addEventListener('resize', () => paintOverlay());
-      window.addEventListener('scroll', () => paintOverlay(), true);
+      window.addEventListener('resize', onView);
+      window.addEventListener('scroll', onView, true);
     }
 
     function bindEvents() {
