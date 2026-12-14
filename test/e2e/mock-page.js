@@ -3,11 +3,11 @@
 const { Chess } = require('../../lib/chess.js');
 const games = require('../games.json');
 
-const [gi, plyArg, flipArg] = process.argv.slice(2);
+const [gi, plyArg, flipArg, upToArg] = process.argv.slice(2);
 const g = games[+gi || 0];
 const ply = +plyArg;
 const flip = flipArg === 'flip';
-const sans = g.moves.split(/\s+/);
+const sans = g.moves.split(/\s+/).slice(0, upToArg ? +upToArg : undefined);
 const c = new Chess();
 let last = null;
 for (let i = 0; i <= ply && i < sans.length; i++) last = c.move(sans[i], { sloppy: true });

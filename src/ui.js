@@ -2,6 +2,7 @@
 (function () {
   'use strict';
     const BOOK = FGR.loadBook(FGR_BOOK_RAW);
+  const ATTEMPTS = {}; // retries per game id while waiting for a finished game
   const VERSION = '1.0.0';
   const log = (...a) => console.log('[fgr]', ...a);
   const esc = (s) => String(s == null ? '' : s).replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
@@ -13,7 +14,7 @@
   const SDEF = Object.assign({}, FGR.DEFAULTS, {
     me: '', depthPreset: 'normal', workers: Math.max(1, Math.min(4, (navigator.hardwareConcurrency || 2) - 1)),
     arrows: true, threat: true, evalBar: true, badges: true, jumpBoard: true, onlyMine: false,
-    engineUrl: '', batchMode: 'fast', orientation: 'auto',
+    engineUrl: '', batchMode: 'fast', orientation: 'auto', autoBril: true, autoBrilN: 20,
   });
   const lsGet = (k, d) => { try { const v = localStorage.getItem(k); return v ? JSON.parse(v) : d; } catch (e) { return d; } };
   const lsSet = (k, v) => { try { localStorage.setItem(k, JSON.stringify(v)); } catch (e) { log('localStorage write failed', e); } };
@@ -330,7 +331,7 @@
     ['fgr-overlay', 'fgr-evalbar'].forEach((x) => { const el = document.getElementById(x); if (el) el.remove(); });
     document.querySelectorAll('.fgr-badge').forEach((b) => b.remove());
     if (/^\/(play|puzzles|puzzle|lessons|live)(\/|$)/.test(location.pathname)) return; // never during play / puzzles
-    const gm = location.pathname.match(/^\/(analysis\/)?game\/(live|daily)\/(\d+)/);
+    const gm = location.pathname.match(/^\/(analysis\/)?game\/(live|daily|computer)\/([\w-]+)/);
     const mm = location.pathname.match(/^\/member\/([^/?#]+)\/?$/i);
     const fail = (e) => console.error('[fgr] startup failed', e && e.stack ? e.stack : e);
     if (gm) gamePage(gm[2], gm[3], !!gm[1], gen).catch(fail);
@@ -355,6 +356,34 @@
     const ml = findMoveList();
     const txt = ((ml && ml.parentElement ? ml.parentElement.innerText : '') || '').slice(-400);
     return /(^|\s)(1-0|0-1|1\/2-1\/2|½-½)(\s|$)/.test(txt) || !!document.querySelector('.game-over-modal-content, [class*="game-over-modal"], .board-modal-header-component');
+  }
+  // Reads a FINISHED game from the move list (bot games only; those are not in the public archive).
+  // Returns null while no result is shown, {error} if the moves can't be read, else an API-like game object.
+  function readFinishedGameFromPage() {
+    const nodes = moveNodes();
+    if (!nodes || !nodes.size) return null;
+    const sans = [...nodes.entries()].sort((a, b) => a[0] - b[0]).map(([, el]) => {
+      const fig = el.querySelector('[data-figurine]');
+      const txt = (el.textContent || '').replace(/\s+/g, '').replace(/[?!]+$/, '');
+      return fig && !/^[KQRBN]/.test(txt) ? fig.getAttribute('data-figurine') + txt : txt;
+    }).filter((x) => x && !/^(1-0|0-1|1\/2-1\/2|½-½|\*)$/.test(x));
+    const c = new Chess();
+    for (const san of sans) if (!c.move(san, { sloppy: true })) return { error: `Could not read the move "${san}" from the page.` };
+    const ml = findMoveList();
+    const tail = ((ml && ml.parentElement ? ml.parentElement.innerText : '') || '').slice(-300);
+    const shown = (tail.match(/(?:^|\s)(1-0|0-1|1\/2-1\/2|½-½)(?=\s|$)/g) || []).pop();
+    let result = shown ? shown.trim().replace('½-½', '1/2-1/2') : null;
+    if (!result && c.in_checkmate()) result = c.turn() === 'w' ? '0-1' : '1-0';
+    if (!result && (c.in_stalemate() || c.insufficient_material() || c.in_threefold_repetition())) result = '1/2-1/2';
+    if (!result) return null;
+    const nameOf = (sel) => { const el = document.querySelector(`${sel} [data-test-element="user-tagline-username"], ${sel} [class*="username"]`); return el ? el.textContent.trim() : null; };
+    const flipped = boardFlipped(findBoard());
+    const top = nameOf('#board-layout-player-top') || 'Bot', bottom = nameOf('#board-layout-player-bottom') || (S.me || 'You');
+    const white = flipped ? top : bottom, black = flipped ? bottom : top;
+    let pgn = `[Event "vs Computer"]\n[Site "Chess.com"]\n[White "${white}"]\n[Black "${black}"]\n[Result "${result}"]\n\n`;
+    sans.forEach((s2, i) => { pgn += (i % 2 === 0 ? `${i / 2 + 1}. ` : '') + s2 + ' '; });
+    pgn += result;
+    return { url: location.href, pgn, rules: 'chess', time_class: 'computer', eco: '', white: { username: white }, black: { username: black } };
   }
   function pill(text, onRetry) {
     injectCss();
@@ -432,7 +461,6 @@
     return nodes ? -1 : null;
   }
 
-  gamePage.attempts = {};
   async function gamePage(kind, id, isAnalysis, myGen) {
     let overlay = null, bar = null;
     const fmtClock = (x) => `${Math.floor(x / 60)}:${String(Math.floor(x % 60)).padStart(2, '0')}`;
@@ -449,20 +477,25 @@
 
     // ---- 1. Fair-play gate + game data ----
     let g = null;
-    try {
+    if (kind === 'computer') {
+      // Games against bots are not in the public archive: read them from the page, but only once the page shows a result.
+      const r = readFinishedGameFromPage();
+      if (r && r.error) st.error = r.error;
+      else if (!r) st.error = 'The review starts when the game against the bot is over.';
+      else g = r;
+    } else try {
       const users = [...new Set([...pageUsernames(), S.me && S.me.toLowerCase()].filter(Boolean))];
       if (!users.length) { st.error = 'Set your chess.com username in Settings (or open a game where the player names are visible).'; }
       else g = await findFinishedGame(id, users, setStatus, 6);
       if (!g && !st.error) st.error = 'This game is not in the public archive of ' + users.join(' / ') + ' (last 6 months). Only finished games can be reviewed — the review stays off.';
-      if (g && g.rules !== 'chess') { st.error = 'Only standard chess is supported (this game: ' + g.rules + ').'; g = null; }
-      if (g && /\[SetUp "1"\]/.test(g.pgn)) { st.error = 'Games from a custom start position are not supported.'; g = null; }
+      if (g && g.rules !== 'chess') { st.error = `${g.rules === 'chess960' ? 'Chess960' : 'Variant'} games aren't supported yet (this game: ${g.rules}).`; g = null; }
     } catch (e) { st.error = 'Could not reach api.chess.com: ' + e.message; }
     if (g) {
       const p = FGR.parsePgn(g.pgn);
       if (!p.headers.Result || p.headers.Result === '*') { st.error = 'The PGN has no result — not reviewing.'; g = null; }
       else {
         st.game = g; st.headers = p.headers; st.clocks = p.clocks;
-        const b = FGR.buildPlies(Chess, p.sans);
+        const b = FGR.buildPlies(Chess, p.sans, p.headers.SetUp === '1' && p.headers.FEN ? p.headers.FEN : undefined);
         Object.assign(st, b);
         const me = (S.me || '').toLowerCase();
         st.me = g.white.username.toLowerCase() === me ? 'w' : g.black.username.toLowerCase() === me ? 'b' : null;
@@ -479,8 +512,14 @@
         // Not (yet) in the public archive. chess.com publishes finished games within seconds to minutes,
         // so keep looking quietly; show a status pill only once the page itself shows the result.
         log('not a confirmed finished game yet:', st.error);
-        const attempt = (gamePage.attempts[id] = (gamePage.attempts[id] || 0) + 1);
+        const attempt = (ATTEMPTS[id] = (ATTEMPTS[id] || 0) + 1);
         const retry = () => { pill(null); Object.keys(monthGames).forEach((k) => delete monthGames[k]); if (alive(myGen)) gamePage(kind, id, isAnalysis, myGen).catch((e) => console.error('[fgr]', e)); };
+        if (kind === 'computer') {
+          // bot game still running (or result not shown yet): check the page again in a few seconds, for up to ~3 hours
+          if (pageShowsResult() && st.error && !/is over/.test(st.error)) pill(st.error, retry);
+          if (attempt < 2000) setTimeout(() => { if (alive(myGen)) retry(); }, 5000);
+          return;
+        }
         if (pageShowsResult()) pill(attempt < 20 ? 'Waiting for chess.com to publish this game in the public archive…' : st.error, retry);
         if (attempt < 20) setTimeout(() => { if (alive(myGen)) retry(); }, attempt < 4 ? 15000 : 45000);
         return;
@@ -499,8 +538,8 @@
       return boardFlipped(findBoard()) ? 'b' : 'w';
     }
     function reclassify() {
-      st.moves = FGR.classifyGame(Chess, { plies: st.plies }, st.an, thresholds(), BOOK);
-      st.summary = FGR.summarize(st.moves, st.an, st.clocks, st.headers.TimeControl);
+      st.moves = FGR.classifyGame(Chess, { plies: st.plies }, st.an, thresholds(), st.headers.SetUp === '1' ? null : BOOK);
+      st.summary = FGR.summarize(st.moves, st.an, st.clocks, st.headers.TimeControl, st.fens[0].split(' ')[1]);
     }
     async function run() {
       if (st.running) return;
@@ -648,16 +687,20 @@
     }
     function movesTab(ply) {
       let h = '<div class="mv">';
-      for (let i = 0; i < st.moves.length; i += 2) {
-        const w = st.moves[i], b = st.moves[i + 1];
-        const cell = (m) => (m ? `<span data-ply="${m.ply}" class="${m.ply === ply ? 'cur' : ''}" title="${esc(m.reason || '')}">${icon(m.cls)}${esc(m.san)}</span>` : '<span></span>');
-        h += `<span class="muted">${w.moveNo}.</span>${cell(w)}${cell(b)}`;
+      const cell = (m) => (m ? `<span data-ply="${m.ply}" class="${m.ply === ply ? 'cur' : ''}" title="${esc(m.reason || '')}">${icon(m.cls)}${esc(m.san)}</span>` : '<span class="muted">…</span>');
+      let i = 0;
+      while (i < st.moves.length) {
+        const first = st.moves[i];
+        const w = first.color === 'w' ? first : null;
+        const b = w ? (st.moves[i + 1] && st.moves[i + 1].color === 'b' ? st.moves[i + 1] : null) : first;
+        h += `<span class="muted">${first.moveNo}.</span>${cell(w)}${b ? cell(b) : '<span></span>'}`;
+        i += w && b ? 2 : 1;
       }
       return h + '</div>';
     }
     function graphSvg(ply) {
       const n = st.fens.length, Wd = 366, H = 90;
-      const pts = st.an.map((a, k) => { const e = FGR.evalOf(a); if (e == null) return null; const wp = k % 2 === 0 ? FGR.winPct(e) : 100 - FGR.winPct(e); return [(k / Math.max(1, n - 1)) * Wd, H - (wp / 100) * H]; });
+      const pts = st.an.map((a, k) => { const e = FGR.evalOf(a); if (e == null) return null; const wp = st.fens[k].split(' ')[1] === 'w' ? FGR.winPct(e) : 100 - FGR.winPct(e); return [(k / Math.max(1, n - 1)) * Wd, H - (wp / 100) * H]; });
       let d = '', started = false;
       pts.forEach((p) => { if (!p) return; d += (started ? 'L' : 'M') + p[0].toFixed(1) + ',' + p[1].toFixed(1); started = true; });
       const area = started ? `M0,${H} ` + d.replace(/^M/, 'L') + ` L${(pts.filter(Boolean).pop()[0]).toFixed(1)},${H} Z` : '';
@@ -717,7 +760,7 @@
         const k = ply == null ? 0 : ply + 1;
         const vp = st.varPos && st.varPos.state === 'done' ? st.varPos : null;
         const e = vp ? FGR.evalOf(vp.after) : st.varPos ? null : FGR.evalOf(st.an[k]);
-        const whiteToMove = vp ? vp.fen.split(' ')[1] === 'w' : k % 2 === 0;
+        const whiteToMove = vp ? vp.fen.split(' ')[1] === 'w' : (st.fens[k] || st.fens[0]).split(' ')[1] === 'w';
         const wcp = e == null ? null : whiteToMove ? e : -e;
         const wp = wcp == null ? 50 : FGR.winPct(wcp);
         const i = bar.querySelector('i'), b = bar.querySelector('b');
@@ -887,6 +930,49 @@
     const modeKey = () => `${S.batchMode}:${S.batchMode === 'fast' ? 12 : depth()}`;
 
     async function loadRecs() { st.recs = (await idb.all(`b:${ukey}:`)).filter((r) => r && r.mode === modeKey()); }
+    // brilliant-only checks of recent games (cheap: only sacrifices go to the engine), kept separately from full reviews
+    st.quick = new Map(((await idb.all(`q:${ukey}:`)) || []).filter((q) => q && q.thr === brilKey()).map((q) => [q.uuid, q]));
+    function brilKey() { return ['sacMin', 'brilLossCp', 'brilBeforeMax', 'brilAfterMin', 'mateCp'].map((k) => S[k]).join(','); }
+    async function autoBrilliants() {
+      if (!S.autoBril || st.running || st.auto || st.autoDone || document.hidden || root.classList.contains('collapsed') || !alive(myGen)) return;
+      st.auto = true;
+      const want = Math.max(1, Math.min(200, +S.autoBrilN || 20));
+      try {
+        const months = await archiveMonths(ukey);
+        const have = new Set([...st.recs.map((r) => r.uuid), ...st.quick.keys()]);
+        const recent = [];
+        for (let i = months.length - 1; i >= 0 && recent.length < want; i--) {
+          const gs = (await gamesOfMonth(months[i])).filter((g) => g.rules === 'chess' && g.pgn && !/\[Result "\*"\]/.test(g.pgn)).sort((a, b) => b.end_time - a.end_time);
+          recent.push(...gs);
+        }
+        const todo = recent.slice(0, want).filter((g) => !have.has(g.uuid));
+        if (!todo.length) { st.autoDone = true; st.autoStatus = ''; return; }
+        const eng = (await getPool(1))[0];
+        const evaluate = async (fen) => { const r = await eng.analyse(fen, 12, 1); const l = r.lines[0]; return { cp: l ? l.cp : 0, uci: l ? l.uci : null }; };
+        let n = 0, found = 0;
+        for (const g of todo) {
+          if (st.running || !S.autoBril || document.hidden || root.classList.contains('collapsed') || !alive(myGen)) break; // pause; resumes when the panel is open again
+          const me = g.white.username.toLowerCase() === ukey ? 'w' : 'b';
+          const p = FGR.parsePgn(g.pgn);
+          const b = FGR.buildPlies(Chess, p.sans, p.headers.SetUp === '1' && p.headers.FEN ? p.headers.FEN : undefined);
+          eng.newGame();
+          const q = await FGR.quickBrilliants(Chess, b.plies, me, evaluate, thresholds());
+          const opp = me === 'w' ? g.black : g.white, mine = me === 'w' ? g.white : g.black;
+          const rec = { uuid: g.uuid, id: (g.url || '').split('/').pop(), live: /\/live\//.test(g.url || ''), e: g.end_time, tc: g.time_class, c: me, res: resultOf(g, me),
+            op: (g.eco || '').split('/').pop().replace(/-/g, ' ').replace(/\s+\d+\..*$/, '').slice(0, 60), opp: opp.username, vr: opp.rating, mr: mine.rating,
+            fen: p.headers.SetUp === '1' ? p.headers.FEN : null, b: q.brilliants, thr: brilKey(), quick: true };
+          await idb.set(`q:${ukey}:${g.uuid}`, rec);
+          st.quick.set(g.uuid, rec);
+          n++; found += q.brilliants.length;
+          st.autoStatus = `Checked your last ${n} of ${todo.length} new games for brilliants · ${found} found`;
+          if ((st.ptab || 'account') === 'brilliants') render(true);
+        }
+        if (n === todo.length) { st.autoDone = true; st.autoStatus = `Checked ${n} recent games for brilliants · ${found} found`; }
+      } catch (e) { log('brilliant check failed', e.message); st.autoDone = true; }
+      st.auto = false;
+      if ((st.ptab || 'account') === 'brilliants') render(true);
+    }
+    setInterval(() => { if (alive(myGen) && document.body.contains(root)) autoBrilliants(); }, 4000);
 
     const resultOf = (g, me) => {
       const r = (me === 'w' ? g.white : g.black).result;
@@ -902,7 +988,7 @@
         clk: moves.map((m) => (m.clock == null ? -1 : Math.round(m.clock))), ph: moves.map((m) => (m.phase || 'm')[0]).join(''),
         best: moves.map((m) => (m.color === me && ['inaccuracy', 'mistake', 'miss', 'blunder', 'brilliant'].includes(m.cls) ? m.bestSan || '' : '')),
         an: an.map((a) => (!a ? null : a.terminal ? { terminal: a.terminal } : { depth: a.depth, lines: a.lines.map((l) => ({ uci: l.uci, cp: l.cp, pv: l.pv.slice(0, 4) })) })),
-        tch: p.headers.TimeControl || '',
+        tch: p.headers.TimeControl || '', fen: p.headers.SetUp === '1' && p.headers.FEN ? p.headers.FEN : null,
       };
     }
     async function scan() {
@@ -913,7 +999,7 @@
         let games = [];
         for (let i = 0; i < months.length; i++) {
           setStatus(`Loading game list ${i + 1}/${months.length} (${months[i].split('/').slice(-2).join('-')})…`);
-          games = games.concat((await gamesOfMonth(months[i])).filter((g) => g.rules === 'chess' && g.pgn && !/\[SetUp "1"\]/.test(g.pgn) && !/\[Result "\*"\]/.test(g.pgn)));
+          games = games.concat((await gamesOfMonth(months[i])).filter((g) => g.rules === 'chess' && g.pgn && !/\[Result "\*"\]/.test(g.pgn)));
           await sleep(120);
         }
         const have = new Set(st.recs.map((r) => r.uuid));
@@ -931,18 +1017,18 @@
             const me = g.white.username.toLowerCase() === ukey ? 'w' : 'b';
             try {
               const p = FGR.parsePgn(g.pgn);
-              const b = FGR.buildPlies(Chess, p.sans);
+              const b = FGR.buildPlies(Chess, p.sans, p.headers.SetUp === '1' && p.headers.FEN ? p.headers.FEN : undefined);
               eng.newGame();
               const an = new Array(b.fens.length).fill(null);
               for (let i = 0; i < b.fens.length && !st.stop; i++) {
                 if (i === b.fens.length - 1 && b.terminal) { an[i] = { terminal: b.terminal }; continue; }
-                const mover = i % 2 === 0 ? 'w' : 'b';
+                const mover = b.fens[i].split(' ')[1];
                 const r = await eng.analyse(b.fens[i], d, S.batchMode === 'fast' && mover !== me ? 1 : 3);
                 an[i] = { depth: r.depth, lines: r.lines.map((l) => ({ uci: l.uci, cp: l.cp, pv: l.pv.slice(0, 6) })) };
               }
               if (st.stop) break;
               const moves = FGR.classifyGame(Chess, { plies: b.plies }, an, thr, BOOK);
-              const sum = FGR.summarize(moves, an, p.clocks, p.headers.TimeControl);
+              const sum = FGR.summarize(moves, an, p.clocks, p.headers.TimeControl, b.fens[0].split(' ')[1]);
               const rec = compact(g, me, p, moves, sum, an);
               await idb.set(recKey(g.uuid), rec);
               st.recs.push(rec);
@@ -964,10 +1050,10 @@
       const thr = thresholds(); let n = 0;
       for (const rec of st.recs) {
         if (rec.thr === thrKey()) continue;
-        const b = FGR.buildPlies(Chess, rec.san.split(' '));
+        const b = FGR.buildPlies(Chess, rec.san.split(' '), rec.fen || undefined);
         const moves = FGR.classifyGame(Chess, { plies: b.plies }, rec.an, thr, BOOK);
         moves.forEach((m, i) => (m.clock = rec.clk[i] < 0 ? null : rec.clk[i]));
-        const sum = FGR.summarize(moves, rec.an, rec.clk.map((x) => (x < 0 ? null : x)), rec.tch);
+        const sum = FGR.summarize(moves, rec.an, rec.clk.map((x) => (x < 0 ? null : x)), rec.tch, rec.fen ? rec.fen.split(' ')[1] : 'w');
         Object.assign(rec, { acc: sum.acc[rec.c], oacc: sum.acc[rec.c === 'w' ? 'b' : 'w'], pacc: sum.phaseAcc[rec.c], thr: thrKey(), cls: FGR.encodeClasses(moves), loss: moves.map((m) => Math.round((m.loss || 0) * 10)), best: moves.map((m) => (m.color === rec.c && ['inaccuracy', 'mistake', 'miss', 'blunder', 'brilliant'].includes(m.cls) ? m.bestSan || '' : '')) });
         await idb.set(recKey(rec.uuid), rec);
         if (++n % 25 === 0) { setStatus(`Re-classifying with new thresholds: ${n}…`); await sleep(0); }
@@ -990,12 +1076,13 @@
     function myMoves(r) {
       const cls = FGR.decodeClasses(r.cls); const sans = r.san.split(' ');
       const out = [];
-      for (let i = 0; i < cls.length; i++) if ((i % 2 === 0 ? 'w' : 'b') === r.c) out.push({ ply: i, cls: cls[i], san: sans[i], loss: r.loss[i] / 10, clk: r.clk[i], ph: r.ph[i], best: r.best[i] });
+      const off = r.fen && r.fen.split(' ')[1] === 'b' ? 1 : 0;
+      for (let i = 0; i < cls.length; i++) if (((i + off) % 2 === 0 ? 'w' : 'b') === r.c) out.push({ ply: i, cls: cls[i], san: sans[i], loss: r.loss[i] / 10, clk: r.clk[i], ph: r.ph[i], best: r.best[i] });
       return out;
     }
-    function filtered() {
+    function filtered(list) {
       const from = st.from ? Date.parse(st.from) / 1000 : -Infinity, to = st.to ? Date.parse(st.to) / 1000 + 86400 : Infinity;
-      return st.recs.filter((r) => (st.tc === 'all' || r.tc === st.tc) && (st.color === 'all' || r.c === st.color) && r.e >= from && r.e < to);
+      return (list || st.recs).filter((r) => (st.tc === 'all' || r.tc === st.tc) && (st.color === 'all' || r.c === st.color) && r.e >= from && r.e < to);
     }
     function agg(rows) {
       const a = { games: rows.length, wins: 0, acc: 0, accN: 0 };
@@ -1125,7 +1212,9 @@
 
     // Brilliant Counter view: brilliants per period, drill-down into a period's games, breakdowns.
     function brilliantsTab(rows) {
-      const games = rows.map((r) => Object.assign({}, r, { b: myMoves(r).filter((m) => m.cls === 'brilliant').map((m) => [m.ply, m.san]) }));
+      const full = new Set(rows.map((r) => r.uuid));
+      const games = rows.map((r) => Object.assign({}, r, { b: myMoves(r).filter((m) => m.cls === 'brilliant').map((m) => [m.ply, m.san]) }))
+        .concat(filtered([...st.quick.values()].filter((q) => !full.has(q.uuid) && !st.recs.some((r) => r.uuid === q.uuid))));
       const total = games.reduce((s, g) => s + g.b.length, 0);
       const perP = {};
       games.forEach((g) => { const k = periodKey(g.e, st.gran); const p = (perP[k] ||= { k, games: 0, bril: 0, withB: 0, wins: 0, winsB: 0 }); p.games++; p.bril += g.b.length; if (g.res === 'W') p.wins++; if (g.b.length) { p.withB++; if (g.res === 'W') p.winsB++; } });
@@ -1217,7 +1306,9 @@
           <select data-f="color">${[['all', 'Both colours'], ['w', 'White'], ['b', 'Black']].map(([v, l]) => `<option value="${v}" ${st.color === v ? 'selected' : ''}>${l}</option>`).join('')}</select>
           <input data-f="from" type="date" value="${st.from}" title="from"><input data-f="to" type="date" value="${st.to}" title="to">
         </div>` : ''}
-        ${tab === 'brilliants' ? brilliantsTab(rows) : tab === 'quality' ? qualityTab(rows) : settingsHtml(`<div class="row"><button class="btn sec" data-a="reclass" ${st.running ? 'disabled' : ''}>Re-classify with current thresholds (no engine)</button>
+        ${tab === 'brilliants' && st.autoStatus ? `<div class="muted" style="margin-bottom:6px">${st.auto ? '⟳ ' : '✓ '}${esc(st.autoStatus)}</div>` : ''}
+        ${tab === 'brilliants' ? brilliantsTab(rows) : tab === 'quality' ? qualityTab(rows) : settingsHtml(`<div class="row"><label><input type="checkbox" data-s="autoBril" ${S.autoBril ? 'checked' : ''}> When the panel is open, check my last</label> <input data-s="autoBrilN" type="number" min="1" max="200" value="${S.autoBrilN}" style="width:56px"> <label>games for brilliants (only sacrifices go to the engine)</label></div>
+          <div class="row"><button class="btn sec" data-a="reclass" ${st.running ? 'disabled' : ''}>Re-classify with current thresholds (no engine)</button>
           <button class="btn sec" data-a="reset" ${st.running ? 'disabled' : ''}>Forget all results</button></div>`)}`}`;
       if (partial) body.scrollTop = scroll;
     }
@@ -1241,13 +1332,13 @@
       if (a === 'csv') download(`${user}-classified-moves.csv`, toCsv(), 'text/csv');
       if (a === 'reclass' && !st.running) reclassifyAll();
       if (a === 'back') { st.period = null; render(); return; }
-      if (a === 'reset' && !st.running) { await idb.clear(`b:${ukey}:`); st.recs = []; setStatus('Cleared.'); render(); }
+      if (a === 'reset' && !st.running) { await idb.clear(`q:${ukey}:`); st.quick = new Map(); st.autoDone = false; await idb.clear(`b:${ukey}:`); st.recs = []; setStatus('Cleared.'); render(); }
     });
     root.addEventListener('change', (e) => {
       const f = e.target.dataset.f;
       if (f) { st[f] = e.target.type === 'checkbox' ? e.target.checked : e.target.value; render(true); }
     });
-    bindSettings(root, async (k) => { if (k === 'batchMode' || k === 'depthPreset') { await loadRecs(); setStatus(`${st.recs.length} games reviewed in mode ${modeKey()}.`); } render(true); });
+    bindSettings(root, async (k) => { if (['autoBril', 'autoBrilN', 'sacMin', 'brilLossCp', 'brilBeforeMax', 'brilAfterMin', 'thresholds'].includes(k)) { st.autoDone = false; st.quick = new Map([...st.quick].filter(([, q]) => q.thr === brilKey())); } if (k === 'batchMode' || k === 'depthPreset') { await loadRecs(); setStatus(`${st.recs.length} games reviewed in mode ${modeKey()}.`); } render(true); });
     await loadRecs();
     st.status = st.recs.length ? `${st.recs.length} games reviewed (${modeKey()}). Scan to add new ones.` : 'Reviews all your finished games locally. Fast mode: depth 12, MultiPV only on your moves.';
     render();
