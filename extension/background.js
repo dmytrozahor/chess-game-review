@@ -36,3 +36,8 @@ chrome.runtime.onMessage.addListener((msg, _sender, reply) => {
   }
   return false;
 });
+
+// Toolbar icon: bring the review panel back on the current chess.com tab.
+chrome.action.onClicked.addListener((tab) => {
+  if (tab && tab.id != null) chrome.tabs.sendMessage(tab.id, { type: 'fgr:show' }).catch(() => {}); // only chess.com tabs have a receiver
+});

@@ -2513,6 +2513,25 @@ const FGR = (() => {
   function injectCss() { if ($('#fgr-css')) return; const s = document.createElement('style'); s.id = 'fgr-css'; s.textContent = CSS; document.head.appendChild(s); }
   const VERDICT = { brilliant: 'brilliant', great: 'a great move', best: 'best', excellent: 'excellent', good: 'good', book: 'a book move', inaccuracy: 'an inaccuracy', mistake: 'a mistake', miss: 'a miss', blunder: 'a blunder' };
   const icon = (cls, title) => (cls ? `<span class="ic" style="background:${FGR.META[cls].c}" title="${esc(title || FGR.META[cls].label)}">${FGR.META[cls].sym}</span>` : '');
+  // Never lose the panel: if a saved position is outside the window (other screen, smaller window), go back to the default spot.
+  function keepInView(root) {
+    const r = root.getBoundingClientRect();
+    if (r.width && (r.left > innerWidth - 80 || r.right < 80 || r.top > innerHeight - 40 || r.top < 0)) {
+      root.style.left = ''; root.style.top = ''; root.style.right = '';
+      lsSet('fgr:pos', null);
+    }
+  }
+  window.addEventListener('resize', () => { const el = document.getElementById('fgr'); if (el) keepInView(el); });
+  // Clicking the extension's toolbar icon brings the panel back, expanded, in its default spot.
+  try {
+    chrome.runtime.onMessage.addListener((msg) => {
+      if (!msg || msg.type !== 'fgr:show') return;
+      lsSet('fgr:pos', null); lsSet('fgr:collapsed', false); lsSet('fgr:hideBotPill', false);
+      const el = document.getElementById('fgr');
+      if (el) { el.style.left = ''; el.style.top = ''; el.style.right = ''; el.classList.remove('collapsed'); const b = el.querySelector('[data-a=min]'); if (b) b.textContent = '–'; }
+      else { lastPath = null; route(); }
+    });
+  } catch (e) { /* not in an extension context */ }
   function makePanel(title) {
     injectCss();
     const root = document.createElement('div');
@@ -2521,6 +2540,7 @@ const FGR = (() => {
     document.body.appendChild(root);
     const pos = lsGet('fgr:pos', null);
     if (pos) { root.style.left = pos.x + 'px'; root.style.top = pos.y + 'px'; root.style.right = 'auto'; }
+    keepInView(root);
     const head = root.querySelector('header');
     head.addEventListener('mousedown', (e) => {
       if (e.target.closest('button')) return;
@@ -3698,7 +3718,7 @@ const FGR = (() => {
           <div><span>Finished games</span><strong>${std.length}</strong><span>${(std.length / months).toFixed(0)} per month</span></div>
           <div><span>W / D / L</span><strong style="font-size:18px">${W_} / ${D_} / ${L_}</strong><span>${pct(W_, std.length)}% won</span></div>
           <div><span>Streak now</span><strong style="font-size:18px">${cur} ${curType === 'W' ? 'wins' : curType === 'L' ? 'losses' : 'draws'}</strong><span>best win streak ${best}</span></div></div>
-        <div class="row"><span class="muted">Rating history</span><select data-f="acctTc">${tcList.map(([k, n]) => `<option value="${esc(k)}" ${k === chartTc ? 'selected' : ''}>${esc(k)} (${n})</option>`).join('')}</select></div>
+        <div class="row"><span class="muted">Rating history</span><select data-f="acctTc">${tcList.map(([k, n]) => `<option value="${esc(k)}" ${k === chartTc ? 'selected' : ''}>${esc(k)} · ${n} games</option>`).join('')}</select></div>
         ${chartTc ? ratingChart(std.filter((g) => g.tc === chartTc)) : ''}
         ${bestWin ? `<div style="margin-top:6px">Best win: <a href="${esc(gameUrl(bestWin))}" target="_blank">${esc(bestWin.vs)} (${bestWin.vr})</a> · ${fmtDate(bestWin.e)} · ${esc(bestWin.tc)}</div>` : ''}
         <div class="muted" style="margin-top:4px">Wins by: ${how('W') || '–'}</div><div class="muted">Losses by: ${how('L') || '–'}</div>
