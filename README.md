@@ -11,7 +11,7 @@ Everything runs in your browser. The extension reads only the page and chess.com
 
 ## Features
 
-**On a game page**: live and daily games, games against chess.com bots, and games from a set-up position (odds, custom positions), as soon as they are finished
+**On a game page**: live and daily games, games against chess.com bots, and games from a set-up position (odds, custom positions), as soon as they are finished. Also on chess.com's own analysis board (`chess.com/analysis`): the moves you enter there are classified as you go, from the start position or from a position you set up
 
 - **Move classifications** for both sides: Brilliant `!!`, Great `!`, Best, Excellent, Good, Book, Inaccuracy `?!`, Mistake `?`, Miss, Blunder `??`, shown as badges in chess.com's move list
 - **Accuracy** per player, plus accuracy per phase (opening, middlegame, endgame)

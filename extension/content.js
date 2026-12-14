@@ -2560,6 +2560,7 @@ const FGR = (() => {
     const old = document.getElementById('fgr'); if (old) old.remove();
     ['fgr-overlay', 'fgr-evalbar'].forEach((x) => { const el = document.getElementById(x); if (el) el.remove(); });
     document.querySelectorAll('.fgr-badge').forEach((b) => b.remove());
+    if (/^\/analysis\/?$/.test(location.pathname)) { analysisBoardPage(); return; } // chess.com's standalone analysis board
     if (/^\/play\/computer(\/|$)/.test(location.pathname)) { liveBotPage(); return; } // bots only, and only if switched on
     if (/^\/(play|puzzles|puzzle|lessons|live)(\/|$)/.test(location.pathname)) return; // never during play against people / puzzles
     const gm = location.pathname.match(/^\/(analysis\/)?game\/(live|daily|computer)\/([\w-]+)/);
@@ -2597,6 +2598,40 @@ const FGR = (() => {
     };
     tick();
   }
+  // Standalone analysis board (chess.com/analysis): classify the moves entered there, including from set-up positions.
+  function analysisBoardPage() {
+    const path = location.pathname, me = ++liveLoop;
+    let lastSig = null, startFen = null;
+    const tick = () => {
+      if (me !== liveLoop || location.pathname !== path) return;
+      try {
+        const nodes = moveNodes();
+        const n = nodes ? nodes.size : 0;
+        const pl = boardPlacement(findBoard());
+        const urlFen = new URLSearchParams(location.search).get('fen');
+        if (urlFen) startFen = urlFen;
+        else if (!n && pl) startFen = guessFen(pl, 'w'); // the position before the first move (set-up or start)
+        let g = n ? readFinishedGameFromPage(true, startFen || null) : null;
+        if (!n && startFen) {
+          const std = new Chess();
+          const isStd = placeOf(std.fen()) === placeOf(startFen);
+          g = { url: location.href, rules: 'chess', time_class: 'analysis', eco: '', white: { username: 'White' }, black: { username: 'Black' },
+            pgn: `[Event "Analysis board"]\n[White "White"]\n[Black "Black"]\n[Result "*"]\n${isStd ? '' : `[SetUp "1"]\n[FEN "${startFen}"]\n`}\n*` };
+        }
+        if (g && g.error) log('board:', g.error);
+        const sig = g && !g.error ? g.pgn : null;
+        if (sig && sig !== lastSig) {
+          lastSig = sig;
+          const old = document.getElementById('fgr'); if (old) old.remove();
+          ['fgr-overlay', 'fgr-evalbar'].forEach((x) => { const el = document.getElementById(x); if (el) el.remove(); });
+          gen++;
+          gamePage('board', 'analysis-board', true, gen, { liveGame: g, board: true }).catch((e) => console.error('[fgr] board', e));
+        }
+      } catch (e) { log('board read failed', e.message); }
+      setTimeout(tick, 1000);
+    };
+    tick();
+  }
   route();
   setInterval(route, 1000);
 
@@ -2619,7 +2654,7 @@ const FGR = (() => {
   }
   // Reads a FINISHED game from the move list (bot games only; those are not in the public archive).
   // Returns null while no result is shown, {error} if the moves can't be read, else an API-like game object.
-  function readFinishedGameFromPage(allowUnfinished) {
+  function readFinishedGameFromPage(allowUnfinished, startFen) {
     const nodes = moveNodes();
     if (!nodes || !nodes.size) return null;
     const sans = [...nodes.entries()].sort((a, b) => a[0] - b[0]).map(([, el]) => {
@@ -2628,8 +2663,18 @@ const FGR = (() => {
       const txt = (clean.textContent || '').replace(/\s+/g, '').replace(/[?!]+$/, '');
       return fig && !/^[KQRBN]/.test(txt) ? fig.getAttribute('data-figurine') + txt : txt;
     }).filter((x) => x && !/^(1-0|0-1|1\/2-1\/2|½-½|\*)$/.test(x));
-    const c = new Chess();
-    for (const san of sans) if (!c.move(san, { sloppy: true })) return { error: `Could not read the move "${san}" from the page.` };
+    // try the normal start, then the set-up position (with either side to move)
+    const starts = [null];
+    if (startFen) { starts.push(startFen); const f = startFen.split(' '); starts.push([f[0], f[1] === 'w' ? 'b' : 'w', ...f.slice(2)].join(' ')); }
+    let c = null, start = null, bad = null;
+    for (const st0 of starts) {
+      const cc = st0 ? new Chess(st0) : new Chess();
+      if (st0 && placeOf(cc.fen()) !== placeOf(st0)) continue; // invalid FEN for chess.js
+      let ok = true;
+      for (const san of sans) if (!cc.move(san, { sloppy: true })) { ok = false; bad = san; break; }
+      if (ok) { c = cc; start = st0; break; }
+    }
+    if (!c) return { error: `Could not read the move "${bad}" from the page.` };
     const ml = findMoveList();
     const tail = ((ml && ml.parentElement ? ml.parentElement.innerText : '') || '').slice(-300);
     const shown = (tail.match(/(?:^|\s)(1-0|0-1|1\/2-1\/2|½-½)(?=\s|$)/g) || []).pop();
@@ -2642,8 +2687,9 @@ const FGR = (() => {
     const flipped = boardFlipped(findBoard());
     const top = nameOf('#board-layout-player-top') || 'Bot', bottom = nameOf('#board-layout-player-bottom') || (S.me || 'You');
     const white = flipped ? top : bottom, black = flipped ? bottom : top;
-    let pgn = `[Event "vs Computer"]\n[Site "Chess.com"]\n[White "${white}"]\n[Black "${black}"]\n[Result "${result}"]\n\n`;
-    sans.forEach((s2, i) => { pgn += (i % 2 === 0 ? `${i / 2 + 1}. ` : '') + s2 + ' '; });
+    let pgn = `[Event "${startFen !== undefined ? 'Analysis board' : 'vs Computer'}"]\n[Site "Chess.com"]\n[White "${white}"]\n[Black "${black}"]\n[Result "${result}"]\n${start ? `[SetUp "1"]\n[FEN "${start}"]\n` : ''}\n`;
+    const c2 = start ? new Chess(start) : new Chess();
+    sans.forEach((s2, i) => { const mv = c2.fen().split(' '); pgn += (mv[1] === 'w' ? `${mv[5]}. ` : i === 0 ? `${mv[5]}... ` : '') + s2 + ' '; c2.move(s2, { sloppy: true }); });
     pgn += result;
     return { url: location.href, pgn, rules: 'chess', time_class: 'computer', eco: '', white: { username: white }, black: { username: black } };
   }
@@ -2669,7 +2715,7 @@ const FGR = (() => {
     return /[?&]flip=true/.test(location.search);
   }
   // Position on chess.com's board, read from its piece elements (class "piece wp square-52" = white pawn on e2).
-  const placeOf = (fen) => fen.split(' ')[0];
+  function placeOf(fen) { return fen.split(' ')[0]; }
   function boardPlacement(board) {
     if (!board) return null;
     const pcs = board.querySelectorAll('.piece');
@@ -2725,11 +2771,12 @@ const FGR = (() => {
 
   async function gamePage(kind, id, isAnalysis, myGen, opts) {
     opts = opts || {};
-    const live = !!opts.liveGame && /^\/(play|game)\/computer/.test(location.pathname); // live analysis: bot games only
+    // live analysis: bot games, and chess.com's own standalone analysis board (which already runs Stockfish)
+    const live = !!opts.liveGame && /^\/((play|game)\/computer|analysis\/?$)/.test(location.pathname);
     let overlay = null, bar = null;
     const fmtClock = (x) => `${Math.floor(x / 60)}:${String(Math.floor(x % 60)).padStart(2, '0')}`;
     // On /game/ pages stay invisible until the public archive confirms the game is finished.
-    let root = isAnalysis || live ? makePanel(live ? '★ Live analysis · vs bot' : '★ Free Game Review') : null;
+    let root = isAnalysis || live ? makePanel(opts.board ? '★ Analysis board review' : live ? '★ Live analysis · vs bot' : '★ Free Game Review') : null;
     let body = root ? root.querySelector('.body') : null;
     if (body) body.innerHTML = '<div class="status">Checking that this game is finished…</div>';
     const st = {
@@ -2911,6 +2958,7 @@ const FGR = (() => {
     // ---- navigation ----
     function nav(ply) {
       st.cursor = ply; render(true);
+      if (opts.board) return; // standalone analysis board: no ?move= links
       if (!S.jumpBoard || ply === st.boardPly) return;
       const flip = myColor() === 'b' ? '&flip=true' : '';
       const target = isAnalysis

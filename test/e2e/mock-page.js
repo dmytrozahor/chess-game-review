@@ -7,8 +7,8 @@ const [gi, plyArg, flipArg, upToArg] = process.argv.slice(2);
 const g = games[+gi || 0];
 const ply = +plyArg;
 const flip = flipArg === 'flip';
-const sans = g.moves.split(/\s+/).slice(0, upToArg ? +upToArg : undefined);
-const c = new Chess();
+const sans = process.env.SANS !== undefined ? process.env.SANS.split(/\s+/).filter(Boolean) : g.moves.split(/\s+/).slice(0, upToArg ? +upToArg : undefined);
+const c = process.env.FEN ? new Chess(process.env.FEN) : new Chess();
 let last = null;
 for (let i = 0; i <= ply && i < sans.length; i++) last = c.move(sans[i], { sloppy: true });
 
