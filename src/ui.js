@@ -177,8 +177,8 @@
   }
   function resetEngines() {
     pool.forEach((e) => e.stop()); pool = [];
-    for (const pr of [levelEngine, auxPromise]) if (pr) pr.then((e) => e.stop()).catch(() => {});
-    levelEngine = null; levelSet = null; auxPromise = null;
+    for (const pr of [...levelPool.filter(Boolean).map((x) => x.eng), auxPromise]) if (pr) pr.then((e) => e.stop()).catch(() => {});
+    levelPool = []; auxPromise = null;
   }
   let pool = [];
   async function getPool(n) {
@@ -192,19 +192,23 @@
   const LEVELS = [800, 1000, 1200, 1400, 1600, 1800, 2000, 2200, 2400];
   const LEVEL_SAMPLES = 4;
   // weaker levels see fewer moves ahead: a simple model of human tactical vision on top of Stockfish's strength limiter
-  const LEVEL_DEPTH = { 800: 1, 1000: 2, 1200: 3, 1400: 4, 1600: 5, 1800: 6, 2000: 8, 2200: 10, 2400: 12 };
+  const LEVEL_DEPTH = { 800: 1, 1000: 2, 1200: 3, 1400: 4, 1600: 5, 1800: 6, 2000: 7, 2200: 8, 2400: 10 };
+  const LEVEL_SLOTS = 2; // strength-limited engines working in parallel
   const LEVEL_CACHE = new Map(); // fen|level -> {rows,total,levelWin}
   const LV = { above: { sym: '▲', c: '#a970ff', t: 'above' }, at: { sym: '≈', c: '#8b8987', t: 'at' }, below: { sym: '▼', c: '#e0703a', t: 'below' } };
   const ratingColor = (idx) => (idx < 0 ? '#5d5a55' : ['#6b6965', '#6b6965', '#4a7fb5', '#4a7fb5', '#3f6fd8', '#5c5cd6', '#7a52d9', '#9446d4', '#a970ff', '#26c2a3'][idx]);
-  let levelEngine = null, levelSet = null, auxPromise = null;
-  const auxEngine = () => (auxPromise = auxPromise || createTransport().then((tr) => new Engine(tr)));
-  async function levelSample(fen, level) {
-    if (!levelEngine) levelEngine = createTransport().then((tr) => new Engine(tr));
-    const eng = await levelEngine;
-    if (levelSet !== level) {
+  let levelPool = [], auxPromise = null;
+  const auxEngine = () => (auxPromise = auxPromise || createTransport().then((tr) => { const e = new Engine(tr); tr.send('setoption name Hash value 8'); return e; }));
+  async function levelSample(fen, level, slot) {
+    slot = slot || 0;
+    if (!levelPool[slot] || levelPool[slot].dead) levelPool[slot] = { eng: createTransport().then((tr) => { const e = new Engine(tr); tr.send('setoption name Hash value 4'); return e; }), level: null };
+    const ls = levelPool[slot];
+    const eng = await ls.eng;
+    if (eng.dead) { levelPool[slot] = null; return levelSample(fen, level, slot); }
+    if (ls.level !== level) {
       if (level >= 1320) { eng.tr.send('setoption name Skill Level value 20'); eng.tr.send('setoption name UCI_LimitStrength value true'); eng.tr.send('setoption name UCI_Elo value ' + level); }
       else { eng.tr.send('setoption name UCI_LimitStrength value false'); eng.tr.send('setoption name Skill Level value ' + (level <= 800 ? 0 : level <= 1000 ? 1 : 3)); }
-      levelSet = level;
+      ls.level = level;
     }
     const counts = {};
     for (let k = 0; k < LEVEL_SAMPLES; k++) {
@@ -690,10 +694,10 @@
     // Move ratings + training level. For each of your moves: at which rating does a typical player do at least as well?
     // Stockfish's strength limiter is sampled at a few levels (binary search over 800..2400).
     function levelKey() { return live ? null : `R3:${kind}:${id}:d${depth()}`; }
-    async function levelStats(ply, L) {
+    async function levelStats(ply, L, slot) {
       const fen = st.fens[ply], ck = fen + '|' + L;
       if (LEVEL_CACHE.has(ck)) return LEVEL_CACHE.get(ck);
-      const dist = await levelSample(fen, L);
+      const dist = await levelSample(fen, L, slot);
       const total = dist.reduce((a, [, n]) => a + n, 0) || 1;
       const rows = [];
       for (const [uci, n] of dist) {
@@ -703,7 +707,7 @@
           const c = new Chess(fen); c.move({ from: uci.slice(0, 2), to: uci.slice(2, 4), promotion: uci[4] });
           const after = c.fen();
           if (c.in_checkmate()) cp = 10000; else if (c.in_stalemate() || c.insufficient_material()) cp = 0;
-          else { const k2 = after + '|12'; let a = FEN_CACHE.get(k2); if (!a) { const r = await (await auxEngine()).analyse(after, 12, 1); a = { lines: r.lines }; FEN_CACHE.set(k2, a); } cp = a.lines && a.lines[0] ? -a.lines[0].cp : 0; }
+          else { const k2 = after + '|8'; let a = FEN_CACHE.get(after + '|12') || FEN_CACHE.get(k2); if (!a) { const r = await (await auxEngine()).analyse(after, 8, 1); a = { lines: r.lines }; FEN_CACHE.set(k2, a); } cp = a.lines && a.lines[0] ? -a.lines[0].cp : 0; }
         }
         rows.push([uci, FGR.pvToSan(Chess, fen, [uci])[0], n, cp]);
       }
@@ -713,35 +717,50 @@
     }
     // Difficulty rating of a move: the lowest level at which most sampled players (>= 50%) find a move at least this good.
     // "<800": clearly worse than what a typical 800 player plays here. "2400+": most 2400 players miss it.
-    async function rateMove(m) {
+    async function rateMove(m, slot) {
       const played = m.winAfter;
-      const q = async (i) => { const ls = await levelStats(m.ply, LEVELS[i]); return ls.rows.reduce((a, [, , n, cp]) => a + (FGR.winPct(cp) >= played - 1 ? n : 0), 0) / ls.total; };
+      // already decided (won and still won, or lost anyway): practically every sensible move does as well
+      if ((m.winBest >= 97 && played >= 95) || m.winBest <= 3) return { idx: 0, label: String(LEVELS[0]), decided: true };
+      const q = async (i) => { const ls = await levelStats(m.ply, LEVELS[i], slot); return ls.rows.reduce((a, [, , n, cp]) => a + (FGR.winPct(cp) >= played - 1 ? n : 0), 0) / ls.total; };
       const last = LEVELS.length - 1;
-      if ((await levelStats(m.ply, LEVELS[0])).levelWin - played >= 5) return { idx: -1, label: '<' + LEVELS[0] };
+      if ((await levelStats(m.ply, LEVELS[0], slot)).levelWin - played >= 5) return { idx: -1, label: '<' + LEVELS[0] };
       if ((await q(0)) >= 0.5) return { idx: 0, label: String(LEVELS[0]) };
       if ((await q(last)) < 0.5) return { idx: last + 1, label: LEVELS[last] + '+' };
       let lo = 0, hi = last; // q(lo) < .5 <= q(hi)
       while (hi - lo > 1) { const mid = (lo + hi) >> 1; if ((await q(mid)) >= 0.5) hi = mid; else lo = mid; }
       return { idx: hi, label: String(LEVELS[hi]) };
     }
+    let renderTimer = null;
+    const renderSoon = () => { if (!renderTimer) renderTimer = setTimeout(() => { renderTimer = null; render(true); }, 300); };
     async function computeLevels() {
       if ((!S.moveRatings && !+S.level) || !st.moves || st.levelBusy) return;
       st.levelBusy = true;
       const lk = levelKey();
       if (lk && !Object.keys(st.level).length) Object.assign(st.level, (await idb.get(lk)) || {});
       const me = myColor();
-      try {
-        for (const m of st.moves) {
-          if (!document.body.contains(root)) break;
-          if (!m.cls || m.forced || m.cls === 'book') continue;
+      const L = +S.level;
+      const need = (m) => {
+        if (!m.cls || m.forced || m.cls === 'book') return false;
+        const r = st.level[m.ply];
+        return !r || (S.moveRatings && r.idx === undefined) || (L && m.color === me && !r[L] && !(r.decided && !r[L]));
+      };
+      // the move on the board first, then the rest of the game
+      const here = st.cursor != null ? st.cursor : st.boardPly;
+      const queue = st.moves.filter(need).sort((a, b) => (a.ply === here ? -1 : b.ply === here ? 1 : a.ply - b.ply));
+      const work = async (slot) => {
+        while (queue.length && document.body.contains(root) && alive(myGen)) {
+          const m = queue.shift();
           const r = st.level[m.ply] || (st.level[m.ply] = {});
-          if (S.moveRatings && r.idx === undefined) Object.assign(r, await rateMove(m));
-          const L = +S.level;
-          if (L && m.color === me && !r[L]) { const ls = await levelStats(m.ply, L); r[L] = { rows: ls.rows, total: ls.total, levelWin: ls.levelWin }; }
-          if (lk) idb.set(lk, st.level);
-          render(true);
+          if (S.moveRatings && r.idx === undefined) Object.assign(r, await rateMove(m, slot));
+          if (L && m.color === me && !r[L]) {
+            if (r.decided) r[L] = { rows: [], total: 1, levelWin: m.winAfter };
+            else { const ls = await levelStats(m.ply, L, slot); r[L] = { rows: ls.rows, total: ls.total, levelWin: ls.levelWin }; }
+          }
+          renderSoon();
         }
-      } catch (e) { log('move ratings failed', e.message); }
+      };
+      try { await Promise.all(Array.from({ length: LEVEL_SLOTS }, (_, k) => work(k))); } catch (e) { log('move ratings failed', e.message); }
+      if (lk) idb.set(lk, st.level);
       st.levelBusy = false;
       render(true);
     }
@@ -772,7 +791,7 @@
       return `<div style="margin-top:6px;padding-top:6px;border-top:1px solid #33312e">
         ${r.label ? `<div>${rtBadge(m.ply)} <b>Move rating ${r.label}</b> <span class="muted">· ${esc(rtTitle(r))}</span></div>` : ''}
         ${L && r[L] ? `<div style="margin-top:2px">${lvBadgeRaw(t)} <b style="color:${v.c}">${t === 'at' ? 'At' : t === 'above' ? 'Above' : 'Below'} your ${L} level</b></div>
-        <div class="muted">A ~${L} player here: ${r[L].rows.map(([, san, n]) => `<b>${esc(san)}</b> ${Math.round((100 * n) / r[L].total)}%`).join(' · ')} · expected Win% ${r[L].levelWin.toFixed(0)}, yours ${m.winAfter.toFixed(0)}</div>` : ''}</div>`;
+        <div class="muted">${r.decided ? 'The game is already decided here: practically any sensible move keeps the result.' : `A ~${L} player here: `}${r[L].rows.map(([, san, n]) => `<b>${esc(san)}</b> ${Math.round((100 * n) / r[L].total)}%`).join(' · ')} · expected Win% ${r[L].levelWin.toFixed(0)}, yours ${m.winAfter.toFixed(0)}</div>` : ''}</div>`;
     }
     function myColor() {
       if (st.me) return st.me;
