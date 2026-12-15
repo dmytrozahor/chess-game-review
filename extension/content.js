@@ -2502,6 +2502,10 @@ const FGR = (() => {
   .fgr-node{display:inline-flex !important;flex-wrap:wrap;align-items:center;min-width:8.2em;max-width:100%;box-sizing:border-box;row-gap:1px}
   .fgr-tags{display:inline-flex;align-items:center;gap:2px;margin-left:auto;padding-left:4px;flex:none}
   .fgr-tags .fgr-badge{margin:0}
+  .fgr-wait{background:#6b6966!important;color:#ddd!important}
+  #fgr .vline{font-size:12px;line-height:1.9;padding:2px 0;border-left:2px solid #5c8bb0;padding-left:6px;margin:3px 0}
+  #fgr .vm{cursor:pointer;padding:1px 3px;border-radius:4px;display:inline-flex;gap:3px;align-items:center;white-space:nowrap}
+  #fgr .vm.cur{background:#45423e}
   .fgr-lvarrow{font-style:normal;font-size:8px;margin-left:1px}
   #fgr-evalbar{position:fixed;z-index:2147482999;width:16px;border-radius:3px;overflow:hidden;background:#403d39;pointer-events:none;box-shadow:0 0 0 1px rgba(0,0,0,.4)}
   #fgr-evalbar i{position:absolute;left:0;right:0;bottom:0;background:#f0f0f0;transition:height .25s}
@@ -2717,12 +2721,7 @@ const FGR = (() => {
   function readFinishedGameFromPage(allowUnfinished, startFen) {
     const nodes = moveNodes();
     if (!nodes || !nodes.size) return null;
-    const sans = [...nodes.entries()].sort((a, b) => a[0] - b[0]).map(([, el]) => {
-      const fig = el.querySelector('[data-figurine]');
-      const clean = el.cloneNode(true); clean.querySelectorAll('.fgr-badge').forEach((b) => b.remove());
-      const txt = (clean.textContent || '').replace(/\s+/g, '').replace(/[?!]+$/, '');
-      return fig && !/^[KQRBN]/.test(txt) ? fig.getAttribute('data-figurine') + txt : txt;
-    }).filter((x) => x && !/^(1-0|0-1|1\/2-1\/2|½-½|\*)$/.test(x));
+    const sans = [...nodes.entries()].sort((a, b) => a[0] - b[0]).map(([, el]) => nodeSan(el)).filter((x) => x && !/^(1-0|0-1|1\/2-1\/2|½-½|\*)$/.test(x));
     // try the normal start, then the set-up position (with either side to move)
     const starts = [null];
     if (startFen) { starts.push(startFen); const f = startFen.split(' '); starts.push([f[0], f[1] === 'w' ? 'b' : 'w', ...f.slice(2)].join(' ')); }
@@ -2820,6 +2819,13 @@ const FGR = (() => {
     nodes.forEach((el, i) => map.set(i, el));
     return map.size ? map : null;
   }
+  // SAN of one move-list node (figurine icons + text), without our own badges.
+  function nodeSan(el) {
+    const fig = el.querySelector('[data-figurine]');
+    const clean = el.cloneNode(true); clean.querySelectorAll('.fgr-tags, .fgr-badge').forEach((b) => b.remove());
+    const txt = (clean.textContent || '').replace(/\s+/g, '').replace(/^\d+\.+/, '').replace(/[?!]+$/, '');
+    return fig && !/^[KQRBNO]/.test(txt) ? fig.getAttribute('data-figurine') + txt : txt;
+  }
   function currentPly(nodes) {
     if (nodes) {
       for (const [ply, el] of nodes) if (el.classList.contains('selected') || el.querySelector('.selected')) return ply;
@@ -2843,6 +2849,10 @@ const FGR = (() => {
       level: {}, game: null, plies: null, fens: null, terminal: null, an: null, moves: null, summary: null, headers: {}, clocks: [],
       me: null, running: false, stop: false, done: 0, tab: 'review', cursor: null, boardPly: null, filter: S.onlyMine ? 'mine' : 'all', status: 'Checking that this game is finished…', error: null,
     };
+    // variations found in chess.com's move list (declared early: render() can run before the helpers below)
+    const varEls = new Map(); // move-list element -> variation entry
+    let varSig = null, bgBusy = false;
+    const bgQueue = [];
     const key = () => (live ? null : `g:${kind}:${id}:d${depth()}`);
     // Playing moves on the board is offered only where nothing is at stake: the analysis board and finished-game reviews.
     const canPlay = (!live || !!opts.board) && !/^\/(play|puzzles?|lessons?|live)(\/|$)/.test(location.pathname);
@@ -3169,7 +3179,7 @@ const FGR = (() => {
       if (v.res && v.res.cls) {
         const k = v.prevFen ? st.fens.indexOf(v.prevFen) : -1;
         const played = k >= 0 && st.moves[k] ? `${st.moves[k].moveNo}${st.moves[k].color === 'w' ? '.' : '…'} ${st.moves[k].san} (${FGR.META[st.moves[k].cls] ? FGR.META[st.moves[k].cls].label.toLowerCase() : 'not analysed'})` : '';
-        return cardFor(v.res, { variation: true, played });
+        return cardFor(v.res, { variation: true, played }) + currentLineHtml(v);
       }
       // position reached without a known move (e.g. after a jump): show its evaluation and best line
       const a = v.after; const turn = v.fen.split(' ')[1];
@@ -3195,7 +3205,7 @@ const FGR = (() => {
         h += `<span class="muted">${first.moveNo}.</span>${cell(w)}${b ? cell(b) : '<span></span>'}`;
         i += w && b ? 2 : 1;
       }
-      return h + '</div>';
+      return h + '</div>' + variationsHtml();
     }
     function graphSvg(ply) {
       const n = st.fens.length, Wd = 366, H = 90;
@@ -3219,6 +3229,7 @@ const FGR = (() => {
     // Badges in chess.com's move list: one right-aligned container per move (classification + rating/level pill),
     // so they line up in a column whatever the length of the move.
     function paintBadges() {
+      if (S.badges !== false) paintVarBadges();
       const nodes = moveNodes();
       if (!nodes || !st.moves) return;
       for (const [ply, el] of nodes) {
@@ -3424,6 +3435,111 @@ const FGR = (() => {
       } catch (e) { setStatus('Could not play the move: ' + e.message); }
       finally { if (btn && document.body.contains(btn)) btn.disabled = false; }
     }
+    // ---- variations in chess.com's move list: work out each move's position, analyse it in the background, badge it ----
+    function depthOf(el, stop) { let d = 0; for (let x = el; x && x !== stop; x = x.parentElement) d++; return d; }
+    function colorOf(el) { const c = el.className || ''; return /\bwhite\b|white-move/.test(c) ? 'w' : /\bblack\b|black-move/.test(c) ? 'b' : null; }
+    function entryFor(before, after, mv) {
+      let e = varHist.find((v) => v.prevFen === before && v.fen === after);
+      if (!e) { e = { placement: placeOf(after), fen: after, prevFen: before, move: mv }; varHist.push(e); }
+      return e;
+    }
+    function scanVariations() {
+      const ml = findMoveList();
+      if (!ml || !st.fens || !st.moves) return;
+      const all = [...ml.querySelectorAll('[data-node]')];
+      const sig = all.length + ':' + all.map((el) => el.getAttribute('data-node')).join(',').length + ':' + (ml.textContent || '').length;
+      if (sig === varSig && [...varEls.keys()].every((el) => el.isConnected)) return;
+      varSig = sig;
+      const info = new Map(), byId = new Map(all.map((el) => [el.getAttribute('data-node'), el]));
+      const known = new Map(); // remember what was worked out before (also positions visited on the board)
+      for (const [el, e] of varEls) known.set(el, e);
+      varEls.clear();
+      for (let i = 0; i < all.length; i++) {
+        const el = all[i], m = (el.getAttribute('data-node') || '').match(/^(.*)-(\d+)$/);
+        if (!m) continue;
+        const line = m[1], idx = +m[2];
+        if (line === '0') { if (st.fens[idx] && st.fens[idx + 1]) info.set(el, { before: st.fens[idx], after: st.fens[idx + 1], main: true }); continue; }
+        const san = nodeSan(el);
+        if (!san) continue;
+        const k = known.get(el);
+        if (k && k.move && k.move.san.replace(/[+#]/g, '') === san.replace(/[+#]/g, '')) { info.set(el, { before: k.prevFen, after: k.fen, mv: k.move }); varEls.set(el, k); continue; }
+        const cands = [];
+        const prev = byId.get(`${line}-${idx - 1}`);
+        if (prev && info.get(prev)) cands.push(info.get(prev).after);
+        else {
+          // first move of a variation: an alternative to an earlier move, so it starts from that move's position.
+          // Prefer moves of the enclosing (less indented) line, then any earlier move.
+          const color = colorOf(el), d = depthOf(el, ml);
+          const pass = (shallower) => { for (let j = i - 1; j >= 0 && cands.length < 24; j--) { const p = info.get(all[j]); if (p && (!color || p.before.split(' ')[1] === color) && (!shallower || depthOf(all[j], ml) < d)) cands.push(p.before); } };
+          pass(true); pass(false);
+        }
+        for (const f of cands) {
+          const c = new Chess(f), mv = c.move(san, { sloppy: true });
+          if (mv) { info.set(el, { before: f, after: c.fen(), mv }); varEls.set(el, entryFor(f, c.fen(), mv)); break; }
+        }
+      }
+      for (const e of varEls.values()) if (!e.state && !bgQueue.includes(e)) bgQueue.push(e);
+      runBg();
+      if (st.tab === 'moves') render(true);
+    }
+    async function runBg() {
+      if (bgBusy) return;
+      bgBusy = true;
+      try {
+        while (bgQueue.length && alive(myGen) && document.body.contains(root)) {
+          const e = bgQueue.shift();
+          if (!e.state) { await analyseVariation(e); paintBadges(); if (st.tab === 'moves') render(true); }
+        }
+      } finally { bgBusy = false; }
+    }
+    // The selected variation node shows the position on the board: link it to the analysed entry.
+    function linkSelected() {
+      const ml = findMoveList(); if (!ml || !st.varPos || !st.varPos.move) return;
+      const sel = ml.querySelector('[data-node].selected, [data-node] .selected');
+      const el = sel && (sel.matches('[data-node]') ? sel : sel.closest('[data-node]'));
+      if (!el || /^0-\d+$/.test(el.getAttribute('data-node'))) return;
+      if (varEls.get(el) !== st.varPos && nodeSan(el).replace(/[+#]/g, '') === st.varPos.move.san.replace(/[+#]/g, '')) { varEls.set(el, st.varPos); paintBadges(); }
+    }
+    function paintVarBadges() {
+      for (const [el, e] of varEls) {
+        if (!document.body.contains(el)) continue;
+        el.classList.add('fgr-node');
+        let box = el.querySelector(':scope > .fgr-tags');
+        if (!box) { box = document.createElement('span'); box.className = 'fgr-tags'; el.appendChild(box); }
+        const m = e.res;
+        const sig = m && m.cls ? m.cls : e.state || 'q';
+        if (box.dataset.sig === sig) continue;
+        box.dataset.sig = sig;
+        box.innerHTML = m && m.cls ? `<span class="fgr-badge" style="background:${FGR.META[m.cls].c}" title="${esc(FGR.META[m.cls].label + ' — ' + (m.reason || ''))}">${esc(FGR.META[m.cls].sym)}</span>`
+          : `<span class="fgr-badge fgr-wait" title="analysing…">…</span>`;
+      }
+    }
+    // Variation lines as move history (Moves tab and the variation card)
+    function varLines() {
+      const lines = new Map();
+      for (const [el, e] of varEls) {
+        if (!document.body.contains(el)) continue;
+        const line = el.getAttribute('data-node').replace(/-\d+$/, '');
+        if (!lines.has(line)) lines.set(line, []);
+        lines.get(line).push({ el, e });
+      }
+      return [...lines.values()];
+    }
+    function varMoveHtml(x, i) {
+      const e = x.e, mv = e.move, n = +e.prevFen.split(' ')[5];
+      const num = mv.color === 'w' ? `${n}.` : i === 0 ? `${n}…` : '';
+      const cur = st.varPos === e ? 'cur' : '';
+      return `<span class="vm ${cur}" data-vn="${esc(x.el.getAttribute('data-node'))}" title="${esc(e.res && e.res.reason ? e.res.reason : e.state === 'done' ? '' : 'analysing…')}">${num ? `<span class="muted">${num}</span>` : ''}${e.res && e.res.cls ? icon(e.res.cls) : '<span class="muted">·</span>'}${esc(mv.san)}</span>`;
+    }
+    function variationsHtml() {
+      const ls = varLines();
+      if (!ls.length) return '';
+      return `<h4>Variations</h4>${ls.map((l) => `<div class="vline">${l.map(varMoveHtml).join(' ')}</div>`).join('')}`;
+    }
+    function currentLineHtml(v) {
+      const l = varLines().find((xs) => xs.some((x) => x.e === v));
+      return l && l.length > 1 ? `<div class="vline" style="margin-top:6px">${l.map(varMoveHtml).join(' ')}</div>` : '';
+    }
     function onView() { paintOverlay(); }
     function startTracking() {
       const iv = setInterval(() => tick(), 350);
@@ -3440,6 +3556,7 @@ const FGR = (() => {
         const pl = boardPlacement(findBoard());
         if (pl && pl === st.lastPl) trackPosition(pl, st.boardPly); // act only once the board is stable for one tick
         st.lastPl = pl;
+        try { scanVariations(); linkSelected(); } catch (e) { log('variations', e.message); }
       };
       window.addEventListener('resize', onView);
       window.addEventListener('scroll', onView, true);
@@ -3447,6 +3564,8 @@ const FGR = (() => {
 
     function bindEvents() {
     root.addEventListener('click', async (e) => {
+      const vn = e.target.closest('[data-vn]');
+      if (vn) { const ml = findMoveList(); const el = ml && ml.querySelector(`[data-node="${CSS.escape(vn.dataset.vn)}"]`); if (el) (el.querySelector('.node-highlight-content') || el).click(); return; }
       const t = e.target.closest('[data-a],[data-t],[data-ply],[data-goto]');
       if (!t) return;
       if (t.dataset.t) { st.tab = t.dataset.t; render(); return; }
