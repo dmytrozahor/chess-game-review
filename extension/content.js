@@ -2844,6 +2844,8 @@ const FGR = (() => {
       me: null, running: false, stop: false, done: 0, tab: 'review', cursor: null, boardPly: null, filter: S.onlyMine ? 'mine' : 'all', status: 'Checking that this game is finished…', error: null,
     };
     const key = () => (live ? null : `g:${kind}:${id}:d${depth()}`);
+    // Playing moves on the board is offered only where nothing is at stake: the analysis board and finished-game reviews.
+    const canPlay = (!live || !!opts.board) && !/^\/(play|puzzles?|lessons?|live)(\/|$)/.test(location.pathname);
     const effDepth = () => (live ? Math.min(depth(), 12) : depth()); // live games: fast labels
     const setStatus = (s) => { st.status = s; const el = body && body.querySelector('.status'); if (el) el.textContent = s; };
 
@@ -3082,6 +3084,7 @@ const FGR = (() => {
           <select data-s="depthPreset" title="Engine depth">${Object.entries(DEPTHS).map(([k, v]) => `<option value="${k}" ${S.depthPreset === k ? 'selected' : ''}>${k} · d${v}</option>`).join('')}</select>
           <select data-s="level" title="Training level: compare your moves with what a player of this rating would play"><option value="0" ${!+S.level ? 'selected' : ''}>level: off</option>${LEVELS.map((l) => `<option value="${l}" ${+S.level === l ? 'selected' : ''}>level ${l}</option>`).join('')}</select>
           <span style="flex:1"></span>
+          ${canPlay ? `<button class="btn" data-a="play" title="Play the engine's best move on the board for the side to move (analysis only, also on flipped boards)">▶ Play best</button>` : ''}
           <button class="btn sec" data-a="force" title="Force analysis: restart the engine and analyse every position that is still missing">↻ Force</button>
           <button class="btn sec" data-a="pgn" title="Copy annotated PGN">Copy PGN</button>
           <button class="btn sec" data-a="pgnfile" title="Download annotated PGN">⬇</button>
@@ -3374,6 +3377,53 @@ const FGR = (() => {
       v.state = 'done';
       if (st.varPos === v) render(true);
     }
+    // ---- "Play best move": analysis only (finished-game reviews and the analysis board), never in games being played ----
+    function currentFen() {
+      if (st.varPos) return st.varPos.fen;
+      const k = st.boardPly == null ? null : st.boardPly + 1;
+      return k != null && k >= 0 && st.fens[k] ? st.fens[k] : st.fens[st.fens.length - 1];
+    }
+    async function bestFor(fen) {
+      if (st.varPos && st.varPos.fen === fen && st.varPos.after && st.varPos.after.lines) return st.varPos.after.lines[0].uci;
+      const k = st.fens.indexOf(fen);
+      if (k >= 0 && st.an[k] && st.an[k].lines && st.an[k].lines[0]) return st.an[k].lines[0].uci;
+      if (varCache.has(fen) && varCache.get(fen).lines) return varCache.get(fen).lines[0].uci;
+      const c = new Chess(fen);
+      if (c.game_over()) return null;
+      const r = await (await iengine()).analyse(fen, Math.min(depth(), 18), 3);
+      varCache.set(fen, { depth: r.depth, lines: r.lines.map((l) => ({ uci: l.uci, cp: l.cp, pv: l.pv.slice(0, 10) })) });
+      return r.lines[0] ? r.lines[0].uci : null;
+    }
+    let playSeq = 0;
+    function sendPlay(uci) {
+      const id = 'p' + ++playSeq + Date.now();
+      return new Promise((res) => {
+        const on = (e) => { if (e.source === window && e.data && e.data.fgrPlayed && e.data.fgrPlayed.id === id) { window.removeEventListener('message', on); clearTimeout(to); res(e.data.fgrPlayed); } };
+        const to = setTimeout(() => { window.removeEventListener('message', on); res({ ok: false, err: 'No answer from the page helper — reload the page after updating the extension.' }); }, 4000);
+        window.addEventListener('message', on);
+        window.postMessage({ fgrPlay: { id, uci } }, location.origin);
+      });
+    }
+    async function playBest(btn) {
+      if (!canPlay) return;
+      const fen = boardPlacement(findBoard()) ? currentFen() : null;
+      if (!fen) { setStatus('Board position not found.'); return; }
+      if (btn) btn.disabled = true;
+      try {
+        const c = new Chess(fen);
+        if (c.game_over()) { setStatus('No move to play: the game is over in this position.'); return; }
+        const pl = boardPlacement(findBoard());
+        if (pl && pl !== placeOf(fen)) { setStatus('The board is still changing — try again in a moment.'); return; }
+        setStatus('Finding the best move…');
+        const uci = await bestFor(fen);
+        if (!uci) { setStatus('No best move found.'); return; }
+        const mv = c.move({ from: uci.slice(0, 2), to: uci.slice(2, 4), promotion: uci[4] });
+        const r = await sendPlay(uci);
+        setStatus(r.ok ? `Played ${mv ? mv.san : uci} (${c.turn() === 'w' ? 'Black' : 'White'}'s best move).` : `Could not play ${mv ? mv.san : uci}: ${r.err}`);
+        log('play best', uci, r);
+      } catch (e) { setStatus('Could not play the move: ' + e.message); }
+      finally { if (btn && document.body.contains(btn)) btn.disabled = false; }
+    }
     function onView() { paintOverlay(); }
     function startTracking() {
       const iv = setInterval(() => tick(), 350);
@@ -3406,6 +3456,7 @@ const FGR = (() => {
       if (a === 'run') run();
       if (a === 'pause') { st.stop = true; setStatus('Pausing…'); }
       if (a === 'force') { st.cursor = null; forceRestart(); }
+      if (a === 'play') playBest(t);
       if (a === 'prevErr') stepErr(-1);
       if (a === 'nextErr') stepErr(1);
       if (a === 'pgn' || a === 'pgnfile') {
