@@ -26,6 +26,7 @@ Everything runs in your browser. The extension reads only the page and chess.com
 - **Navigation**: previous/next mistake (optionally only your own), key moments (biggest Win% swings)
 - **Time**: time spent per move from the clock data; mistakes made with under 30 s left or after very fast moves are flagged
 - **Export**: annotated PGN (classification, eval and best move as comments) to the clipboard or as a file
+- **Light on the computer**: by default it uses half of your CPU cores (adjustable in Settings), analysis pauses while the tab is in the background, **Pause** stops everything (game analysis, move ratings, variations) until you press Continue, variations are analysed only after the game itself, and the engines are released when the review is done
 - Results are cached, so a reviewed game opens instantly
 
 **On a profile page** (`/member/<user>`), in three tabs

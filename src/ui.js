@@ -13,7 +13,7 @@
   // ---------------- settings ----------------
   const DEPTHS = { quick: 12, normal: 16, deep: 20 };
   const SDEF = Object.assign({}, FGR.DEFAULTS, {
-    me: '', depthPreset: 'normal', workers: Math.max(1, Math.min(4, (navigator.hardwareConcurrency || 2) - 1)),
+    me: '', depthPreset: 'normal', workers: Math.max(1, Math.min(3, Math.floor((navigator.hardwareConcurrency || 2) / 2))), // half the cores: the browser stays responsive
     arrows: true, threat: true, evalBar: true, badges: true, jumpBoard: true, onlyMine: false,
     engineUrl: '', batchMode: 'fast', orientation: 'auto', autoBril: true, autoBrilN: 20, liveBots: false, level: 0, moveRatings: true, movesBest: false,
   });
@@ -21,6 +21,8 @@
   const lsSet = (k, v) => { try { localStorage.setItem(k, JSON.stringify(v)); } catch (e) { log('localStorage write failed', e); } };
   const S = Object.assign({}, SDEF, lsGet('fgr:settings', {}));
   const saveSettings = () => lsSet('fgr:settings', S);
+  // one-time: older versions defaulted to (almost) all cores, which made the browser sluggish during analysis
+  if (!S.cpuV2) { S.cpuV2 = true; S.workers = Math.min(+S.workers || 1, SDEF.workers); saveSettings(); }
   const depth = () => DEPTHS[S.depthPreset] || 16;
   const thresholds = () => { const o = {}; Object.keys(FGR.DEFAULTS).forEach((k) => (o[k] = +S[k])); return o; };
   const thrKey = () => Object.keys(FGR.DEFAULTS).map((k) => S[k]).join(',');
@@ -373,6 +375,7 @@
       <div class="row"><label><input type="checkbox" data-s="moveRatings" ${S.moveRatings ? 'checked' : ''}> Estimate the rating each of my moves corresponds to (badge next to the classification)</label></div>
       <div class="row">Depth <select data-s="depthPreset">${Object.entries(DEPTHS).map(([k, v]) => `<option value="${k}" ${S.depthPreset === k ? 'selected' : ''}>${k} (${v})</option>`).join('')}</select>
         Engines in parallel <input data-s="workers" type="number" min="1" max="8" value="${S.workers}" style="width:52px"></div>
+      <div class="muted" style="margin:-4px 0 6px">Each engine keeps one CPU core busy (this computer has ${navigator.hardwareConcurrency || '?'}). More engines = faster review but a slower browser; ${SDEF.workers} is recommended. Analysis pauses while the tab is in the background.</div>
       ${extra || ''}
       <p class="muted">Win% = 50 + 50·(2/(1+e<sup>−0.00368208·cp</sup>) − 1), from the mover's side. Loss = Win%(best) − Win%(played).
       Best = engine top move · Excellent ≤ a · Good ≤ b · Inaccuracy ≤ c · Mistake ≤ d · Blunder above.
@@ -780,7 +783,7 @@
       const here = st.cursor != null ? st.cursor : st.boardPly;
       const queue = st.moves.filter(need).sort((a, b) => (a.ply === here ? -1 : b.ply === here ? 1 : a.ply - b.ply));
       const work = async (slot) => {
-        while (queue.length && document.body.contains(root) && alive(myGen)) {
+        while (queue.length && document.body.contains(root) && alive(myGen) && !st.paused && !document.hidden) {
           const m = queue.shift();
           const r = st.level[m.ply] || (st.level[m.ply] = {});
           if (S.moveRatings && r.idx === undefined) Object.assign(r, await rateMove(m, slot));
@@ -791,7 +794,7 @@
           renderSoon();
         }
       };
-      try { await Promise.all(Array.from({ length: LEVEL_SLOTS }, (_, k) => work(k))); } catch (e) { log('move ratings failed', e.message); }
+      try { await Promise.all(Array.from({ length: Math.max(1, Math.min(LEVEL_SLOTS, +S.workers || 1)) }, (_, k) => work(k))); } catch (e) { log('move ratings failed', e.message); }
       if (lk) idb.set(lk, st.level);
       st.levelBusy = false;
       render(true);
@@ -833,6 +836,19 @@
       st.moves = FGR.classifyGame(Chess, { plies: st.plies }, st.an, thresholds(), st.headers.SetUp === '1' ? null : BOOK);
       st.summary = FGR.summarize(st.moves, st.an, st.clocks, st.headers.TimeControl, st.fens[0].split(' ')[1]);
     }
+    // Free the analysis engines once the game is done (memory); they are started again when needed.
+    function releaseSoon() {
+      clearTimeout(st.releaseT);
+      st.releaseT = setTimeout(() => { if (!st.running) { pool.forEach((e) => e.stop()); pool = []; log('engines released'); } }, 15000);
+    }
+    // Background tab: stop working, pick up where it left off when the tab is visible again.
+    function onVisibility() {
+      if (!document.body.contains(root) || !alive(myGen)) { document.removeEventListener('visibilitychange', onVisibility); return; }
+      if (document.hidden || st.paused) return;
+      if (st.autoPaused || (st.game && st.done < st.fens.length && !st.running && !st.stop)) run();
+      else if (st.game && st.done === st.fens.length) { computeLevels(); runBg(); }
+    }
+    document.addEventListener('visibilitychange', onVisibility);
     async function forceRestart() {
       setStatus('Restarting the engine…');
       st.stop = true;
@@ -843,7 +859,7 @@
     }
     async function run() {
       if (st.running) return;
-      st.running = true; st.stop = false; render();
+      st.running = true; st.stop = false; st.paused = false; st.autoPaused = false; render();
       const t0 = Date.now(); let lastSave = 0; let n0 = st.done;
       try {
         setStatus('Starting engine…');
@@ -852,12 +868,14 @@
           const per = (Date.now() - t0) / Math.max(1, st.done - n0);
           setStatus(`Analysing ${st.done}/${st.fens.length} positions · depth ${depth()} · ~${Math.ceil((per * (st.fens.length - st.done)) / 1000)} s left`);
           if (Date.now() - lastSave > 1500) { lastSave = Date.now(); reclassify(); if (key()) idb.set(key(), { an, ts: Date.now() }); render(true); }
-        }, () => st.stop);
+        }, () => st.stop || document.hidden);
         reclassify();
         if (key()) await idb.set(key(), { an: st.an, ts: Date.now() });
         if (st.done === st.fens.length) computeLevels();
-        setStatus(st.done === st.fens.length ? `${live ? 'Up to date' : 'Done'} · depth ${effDepth()} · ${engineSource}` : st.stop ? 'Paused.' : 'Some positions were not analysed — retrying…');
-        if (st.done < st.fens.length && !st.stop && (st.retries = (st.retries || 0) + 1) <= 3) setTimeout(() => { st.running = false; run(); }, 1500);
+        if (st.done < st.fens.length && !st.stop && document.hidden) st.autoPaused = true;
+        setStatus(st.done === st.fens.length ? `${live ? 'Up to date' : 'Done'} · depth ${effDepth()} · ${engineSource}` : st.autoPaused ? 'Paused while this tab is in the background.' : st.stop ? 'Paused.' : 'Some positions were not analysed — retrying…');
+        if (st.done === st.fens.length) { releaseSoon(); setTimeout(runBg, 0); }
+        if (st.done < st.fens.length && !st.stop && !st.autoPaused && (st.retries = (st.retries || 0) + 1) <= 3) setTimeout(() => { st.running = false; run(); }, 1500);
       } catch (e) { console.error('[fgr]', e); setStatus('Error: ' + e.message); }
       st.running = false; render();
     }
@@ -893,8 +911,8 @@
       const scroll = body.scrollTop;
       body.innerHTML = `
         <div class="row">
-          ${st.done < st.fens.length ? `<button class="btn" data-a="run" ${st.running ? 'disabled' : ''}>${st.done ? 'Continue' : 'Analyse'}</button>
-          <button class="btn sec" data-a="pause" ${st.running ? '' : 'disabled'}>Pause</button>` : ''}
+          ${st.done < st.fens.length || st.paused || st.running || bgBusy || (st.levelBusy && !st.paused) ? `<button class="btn" data-a="run" ${st.running ? 'disabled' : ''}>${st.done ? 'Continue' : 'Analyse'}</button>
+          <button class="btn sec" data-a="pause" ${(st.running || bgBusy || st.levelBusy) && !st.paused ? '' : 'disabled'}>Pause</button>` : ''}
           <select data-s="depthPreset" title="Engine depth">${Object.entries(DEPTHS).map(([k, v]) => `<option value="${k}" ${S.depthPreset === k ? 'selected' : ''}>${k} · d${v}</option>`).join('')}</select>
           <select data-s="level" title="Training level: compare your moves with what a player of this rating would play"><option value="0" ${!+S.level ? 'selected' : ''}>level: off</option>${LEVELS.map((l) => `<option value="${l}" ${+S.level === l ? 'selected' : ''}>level ${l}</option>`).join('')}</select>
           <span style="flex:1"></span>
@@ -1162,10 +1180,10 @@
       render(true);
       analyseVariation(entry);
     }
-    async function analyseVariation(v) {
+    async function analyseVariation(v, background) {
       if (v.state) return;
       v.state = 'running';
-      const d = Math.min(depth(), 18);
+      const d = Math.min(depth(), background ? 14 : 18);
       const anOf = async (fen) => {
         const k = st.fens.indexOf(fen);
         if (k >= 0 && st.an[k]) return st.an[k];
@@ -1193,10 +1211,18 @@
       if (st.varPos === v) render(true);
     }
     // ---- "Play best move": analysis only (finished-game reviews and the analysis board), never in games being played ----
+    // The position actually on the board (read from the pieces), matched to a game or variation position.
     function currentFen() {
-      if (st.varPos) return st.varPos.fen;
-      const k = st.boardPly == null ? null : st.boardPly + 1;
-      return k != null && k >= 0 && st.fens[k] ? st.fens[k] : st.fens[st.fens.length - 1];
+      const pl = boardPlacement(findBoard());
+      const ply = st.boardPly != null ? st.boardPly : currentPly(moveNodes());
+      const k = ply == null ? null : ply + 1;
+      if (!pl) return st.varPos ? st.varPos.fen : k != null && k >= 0 && st.fens[k] ? st.fens[k] : null;
+      if (k != null && k >= 0 && st.fens[k] && placeOf(st.fens[k]) === pl) return st.fens[k];
+      if (st.varPos && st.varPos.placement === pl) return st.varPos.fen;
+      const v = varHist.find((x) => x.placement === pl);
+      if (v) return v.fen;
+      const i = st.fens.findIndex((f) => placeOf(f) === pl);
+      return i >= 0 ? st.fens[i] : null;
     }
     async function bestFor(fen) {
       if (st.varPos && st.varPos.fen === fen && st.varPos.after && st.varPos.after.lines) return st.varPos.after.lines[0].uci;
@@ -1221,14 +1247,12 @@
     }
     async function playBest(btn) {
       if (!canPlay) return;
-      const fen = boardPlacement(findBoard()) ? currentFen() : null;
-      if (!fen) { setStatus('Board position not found.'); return; }
+      const fen = currentFen();
+      if (!fen) { setStatus('Could not match the board to a known position — make a move or click a move in the list first.'); return; }
       if (btn) btn.disabled = true;
       try {
         const c = new Chess(fen);
         if (c.game_over()) { setStatus('No move to play: the game is over in this position.'); return; }
-        const pl = boardPlacement(findBoard());
-        if (pl && pl !== placeOf(fen)) { setStatus('The board is still changing — try again in a moment.'); return; }
         setStatus('Finding the best move…');
         const uci = await bestFor(fen);
         if (!uci) { setStatus('No best move found.'); return; }
@@ -1282,19 +1306,19 @@
           if (mv) { info.set(el, { before: f, after: c.fen(), mv }); varEls.set(el, entryFor(f, c.fen(), mv)); break; }
         }
       }
-      for (const e of varEls.values()) if (!e.state && !bgQueue.includes(e)) bgQueue.push(e);
+      if (!st.paused) for (const e of varEls.values()) if (!e.state && !bgQueue.includes(e)) bgQueue.push(e);
       runBg();
       if (st.tab === 'moves') render(true);
     }
     async function runBg() {
-      if (bgBusy) return;
+      if (bgBusy || st.running || st.paused || document.hidden || !st.fens || st.done < st.fens.length) return;
       bgBusy = true;
       try {
-        while (bgQueue.length && alive(myGen) && document.body.contains(root)) {
+        while (bgQueue.length && alive(myGen) && document.body.contains(root) && !st.paused && !document.hidden && !st.running) {
           const e = bgQueue.shift();
-          if (!e.state) { await analyseVariation(e); paintBadges(); if (st.tab === 'moves') render(true); }
+          if (!e.state) { await analyseVariation(e, true); paintBadges(); if (st.tab === 'moves') renderSoon(); }
         }
-      } finally { bgBusy = false; }
+      } finally { bgBusy = false; render(true); }
     }
     // The selected variation node shows the position on the board: link it to the analysed entry.
     function linkSelected() {
@@ -1376,8 +1400,8 @@
       if (t.dataset.goto != null) { e.preventDefault(); S.jumpBoard = true; nav(+t.dataset.goto); return; }
       if (t.dataset.ply != null) { e.preventDefault(); nav(+t.dataset.ply); return; }
       const a = t.dataset.a;
-      if (a === 'run') run();
-      if (a === 'pause') { st.stop = true; setStatus('Pausing…'); }
+      if (a === 'run') { if (st.done < st.fens.length) run(); else { st.paused = false; st.stop = false; setStatus('Resuming…'); computeLevels(); varSig = null; scanVariations(); runBg(); render(true); } }
+      if (a === 'pause') { st.stop = true; st.paused = true; bgQueue.length = 0; varSig = null; setStatus('Paused — nothing runs until you press Continue.'); render(true); }
       if (a === 'force') { st.cursor = null; forceRestart(); }
       if (a === 'play') playBest(t);
       if (a === 'prevErr') stepErr(-1);
