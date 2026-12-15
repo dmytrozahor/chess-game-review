@@ -15,7 +15,7 @@
   const SDEF = Object.assign({}, FGR.DEFAULTS, {
     me: '', depthPreset: 'normal', workers: Math.max(1, Math.min(3, Math.floor((navigator.hardwareConcurrency || 2) / 2))), // half the cores: the browser stays responsive
     arrows: true, threat: true, evalBar: true, badges: true, jumpBoard: true, onlyMine: false,
-    engineUrl: '', batchMode: 'fast', orientation: 'auto', autoBril: true, autoBrilN: 20, liveBots: false, level: 0, moveRatings: true, movesBest: false,
+    engineUrl: '', batchMode: 'fast', orientation: 'auto', autoBril: true, autoBrilN: 20, liveBots: false, showHint: false, level: 0, moveRatings: true, movesBest: false,
   });
   const lsGet = (k, d) => { try { const v = localStorage.getItem(k); return v ? JSON.parse(v) : d; } catch (e) { return d; } };
   const lsSet = (k, v) => { try { localStorage.setItem(k, JSON.stringify(v)); } catch (e) { log('localStorage write failed', e); } };
@@ -663,6 +663,8 @@
     const key = () => (live ? null : `g:${kind}:${id}:d${depth()}`);
     // Playing moves on the board is offered only where nothing is at stake: the analysis board and finished-game reviews.
     const canPlay = (!live || !!opts.board) && !/^\/(play|puzzles?|lessons?|live)(\/|$)/.test(location.pathname);
+    // Showing the best move of the current position: analysis pages and games against bots (never against people).
+    const canHint = canPlay || (live && /^\/(play|game)\/computer/.test(location.pathname));
     const effDepth = () => (live ? Math.min(depth(), 12) : depth()); // live games: fast labels
     const setStatus = (s) => { st.status = s; const el = body && body.querySelector('.status'); if (el) el.textContent = s; };
 
@@ -911,11 +913,12 @@
       const scroll = body.scrollTop;
       body.innerHTML = `
         <div class="row">
-          ${st.done < st.fens.length || st.paused || st.running || bgBusy || (st.levelBusy && !st.paused) ? `<button class="btn" data-a="run" ${st.running ? 'disabled' : ''}>${st.done ? 'Continue' : 'Analyse'}</button>
-          <button class="btn sec" data-a="pause" ${(st.running || bgBusy || st.levelBusy) && !st.paused ? '' : 'disabled'}>Pause</button>` : ''}
+          ${st.done < st.fens.length || st.paused ? `<button class="btn" data-a="run" ${st.running ? 'disabled' : ''}>${st.done ? 'Continue' : 'Analyse'}</button>` : ''}
+          ${st.running || ((bgBusy || st.levelBusy) && !st.paused) || (st.done < st.fens.length && !st.paused) ? `<button class="btn sec" data-a="pause" ${(st.running || bgBusy || st.levelBusy) && !st.paused ? '' : 'disabled'}>Pause</button>` : ''}
           <select data-s="depthPreset" title="Engine depth">${Object.entries(DEPTHS).map(([k, v]) => `<option value="${k}" ${S.depthPreset === k ? 'selected' : ''}>${k} · d${v}</option>`).join('')}</select>
           <select data-s="level" title="Training level: compare your moves with what a player of this rating would play"><option value="0" ${!+S.level ? 'selected' : ''}>level: off</option>${LEVELS.map((l) => `<option value="${l}" ${+S.level === l ? 'selected' : ''}>level ${l}</option>`).join('')}</select>
           <span style="flex:1"></span>
+          ${canHint ? `<button class="btn ${S.showHint ? '' : 'sec'}" data-a="hint" title="Show the best move in the current position for the side to move (blue arrow). Stays on until you switch it off">💡 ${S.showHint ? 'Hide best' : 'Show best'}</button>` : ''}
           ${canPlay ? `<button class="btn" data-a="play" title="Play the engine's best move on the board for the side to move (analysis only, also on flipped boards)">▶ Play best</button>` : ''}
           <button class="btn sec" data-a="force" title="Force analysis: restart the engine and analyse every position that is still missing">↻ Force</button>
           <button class="btn sec" data-a="pgn" title="Copy annotated PGN">Copy PGN</button>
@@ -1137,7 +1140,28 @@
         const [x, y] = sqXY(m.uci.slice(2, 4), flipped);
         svg += `<circle cx="${x + 34}" cy="${y - 34}" r="19" fill="${meta.c}" stroke="#fff" stroke-width="3"/><text x="${x + 34}" y="${y - 27}" text-anchor="middle" font-size="${meta.sym.length > 1 ? 17 : 21}" font-weight="800" font-family="system-ui,sans-serif" fill="#fff">${esc(meta.sym)}</text>`;
       }
+      if (canHint && S.showHint && st.hint && st.hint.uci) {
+        const fenNow = currentFen();
+        if (fenNow === st.hint.fen) svg += arrow(st.hint.uci.slice(0, 2), st.hint.uci.slice(2, 4), flipped, '#3c8ce7');
+      }
       overlay.innerHTML = svg;
+    }
+    // Best move of the position on the board, for the side to move; recomputed when the position changes.
+    async function updateHint() {
+      if (!canHint || !S.showHint || !st.fens || !alive(myGen)) return;
+      const fen = currentFen();
+      if (!fen || (st.hint && st.hint.fen === fen)) return;
+      const c = new Chess(fen);
+      if (c.game_over()) { st.hint = { fen, uci: null }; return; }
+      st.hint = { fen, uci: null };
+      try {
+        const uci = await bestFor(fen);
+        if (!st.hint || st.hint.fen !== fen) return;
+        st.hint.uci = uci;
+        const mv = uci && c.move({ from: uci.slice(0, 2), to: uci.slice(2, 4), promotion: uci[4] });
+        if (mv) setStatus(`Best move for ${c.turn() === 'w' ? 'Black' : 'White'}: ${mv.san}`);
+        paintOverlay();
+      } catch (e) { log('hint', e.message); }
     }
 
     const varHist = [];
@@ -1385,6 +1409,7 @@
         if (pl && pl === st.lastPl) trackPosition(pl, st.boardPly); // act only once the board is stable for one tick
         st.lastPl = pl;
         try { scanVariations(); linkSelected(); } catch (e) { log('variations', e.message); }
+        if (S.showHint) updateHint();
       };
       window.addEventListener('resize', onView);
       window.addEventListener('scroll', onView, true);
@@ -1404,6 +1429,7 @@
       if (a === 'pause') { st.stop = true; st.paused = true; bgQueue.length = 0; varSig = null; setStatus('Paused — nothing runs until you press Continue.'); render(true); }
       if (a === 'force') { st.cursor = null; forceRestart(); }
       if (a === 'play') playBest(t);
+      if (a === 'hint') { S.showHint = !S.showHint; saveSettings(); st.hint = null; render(true); updateHint(); }
       if (a === 'prevErr') stepErr(-1);
       if (a === 'nextErr') stepErr(1);
       if (a === 'pgn' || a === 'pgnfile') {
