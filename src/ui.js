@@ -450,9 +450,15 @@
       if (!lsGet('fgr:hideBotPill', false)) pill('Live analysis against bots is off.', () => { S.liveBots = true; saveSettings(); lastPath = null; route(); }, 'Turn on');
       return;
     }
-    let lastMoves = null;
+    let lastMoves = null, lastSig = null;
     const tick = () => {
       if (me !== liveLoop || location.pathname !== path || !S.liveBots) return;
+      // cheap check first: only parse the move list when it changed
+      const nodes = moveNodes();
+      const ml = findMoveList();
+      const sig = nodes ? nodes.size + '|' + ((ml && ml.parentElement ? ml.parentElement.innerText : '') || '').length + '|' + [...nodes.values()].slice(-2).map((el) => nodeSan(el)).join(',') : null;
+      if (sig === lastSig) { setTimeout(tick, 400); return; }
+      lastSig = sig;
       let g = null;
       try { g = readFinishedGameFromPage(true); } catch (e) { log('live read failed', e.message); }
       const moves = g && !g.error ? g.pgn.split('\n\n')[1] : null;
@@ -664,6 +670,7 @@
     // Playing moves on the board is offered only where nothing is at stake: the analysis board and finished-game reviews.
     const canPlay = (!live || !!opts.board) && !/^\/(play|puzzles?|lessons?|live)(\/|$)/.test(location.pathname);
     // Showing the best move of the current position: analysis pages and games against bots (never against people).
+    const liveBot = live && !opts.board;
     const canHint = canPlay || (live && /^\/(play|game)\/computer/.test(location.pathname));
     const effDepth = () => (live ? Math.min(depth(), 12) : depth()); // live games: fast labels
     const setStatus = (s) => { st.status = s; const el = body && body.querySelector('.status'); if (el) el.textContent = s; };
@@ -771,6 +778,7 @@
     const renderSoon = () => { if (!renderTimer) renderTimer = setTimeout(() => { renderTimer = null; render(true); }, 300); };
     async function computeLevels() {
       if ((!S.moveRatings && !+S.level) || !st.moves || st.levelBusy) return;
+      if (liveBot && (st.headers.Result || '*') === '*') return; // during a bot game: ratings come once it is over (keeps the game smooth)
       st.levelBusy = true;
       const lk = levelKey();
       if (lk && !Object.keys(st.level).length) Object.assign(st.level, (await idb.get(lk)) || {});
@@ -841,7 +849,8 @@
     // Free the analysis engines once the game is done (memory); they are started again when needed.
     function releaseSoon() {
       clearTimeout(st.releaseT);
-      st.releaseT = setTimeout(() => { if (!st.running) { pool.forEach((e) => e.stop()); pool = []; log('engines released'); } }, 15000);
+      if (liveBot) return; // during a bot game the engine stays warm for the next move
+      st.releaseT = setTimeout(() => { if (!st.running && alive(myGen) && !pool.some((e) => e.cur)) { pool.forEach((e) => e.stop()); pool = []; log('engines released'); } }, 15000);
     }
     // Background tab: stop working, pick up where it left off when the tab is visible again.
     function onVisibility() {
@@ -1116,7 +1125,8 @@
         // The white block always measures White's Win% and grows from White's side of the board.
         i.style.height = wp + '%';
         if (flipped) { i.style.top = '0'; i.style.bottom = 'auto'; } else { i.style.top = 'auto'; i.style.bottom = '0'; }
-        b.textContent = wcp == null ? '' : FGR.fmtCp(wcp).replace('+', '');
+        const bt = wcp == null ? '' : FGR.fmtCp(wcp).replace('+', '');
+        if (b.textContent !== bt) b.textContent = bt;
         // label sits at the leading side's end of the bar (like chess.com), dark text on white, light on dark
         const whiteEnd = wcp == null || wcp >= 0;
         const atBottom = whiteEnd !== flipped;
@@ -1125,7 +1135,8 @@
       } else if (bar) { bar.remove(); bar = null; }
       // svg
       if (!overlay) { overlay = document.createElementNS('http://www.w3.org/2000/svg', 'svg'); overlay.id = 'fgr-overlay'; overlay.setAttribute('viewBox', '0 0 800 800'); document.body.appendChild(overlay); }
-      Object.assign(overlay.style, { left: r.left + 'px', top: r.top + 'px', width: r.width + 'px', height: r.height + 'px' });
+      const ok = r.left + ',' + r.top + ',' + r.width + ',' + r.height;
+      if (overlay.__pos !== ok) { overlay.__pos = ok; Object.assign(overlay.style, { left: r.left + 'px', top: r.top + 'px', width: r.width + 'px', height: r.height + 'px' }); }
       let m = st.varPos ? (st.varPos.state === 'done' ? st.varPos.res : null) : ply != null && ply >= 0 ? st.moves[ply] : null;
       let svg = '';
       if (st.varPos && st.varPos.state === 'done' && !m && st.varPos.after && st.varPos.after.lines && st.varPos.after.lines[0] && S.arrows) {
@@ -1144,7 +1155,7 @@
         const fenNow = currentFen();
         if (fenNow === st.hint.fen) svg += arrow(st.hint.uci.slice(0, 2), st.hint.uci.slice(2, 4), flipped, '#3c8ce7');
       }
-      overlay.innerHTML = svg;
+      if (overlay.__svg !== svg) { overlay.__svg = svg; overlay.innerHTML = svg; }
     }
     // Best move of the position on the board, for the side to move; recomputed when the position changes.
     async function updateHint() {
@@ -1405,10 +1416,12 @@
         if (ply !== st.boardPly) { st.boardPly = ply; if (st.cursor === ply) st.cursor = null; if (st.cursor == null || !S.jumpBoard) st.cursor = null; render(true); }
         else { paintBadges(); paintOverlay(); }
         // positions tried on the board (variations): read the board, work out the move, analyse it
-        const pl = boardPlacement(findBoard());
-        if (pl && pl === st.lastPl) trackPosition(pl, st.boardPly); // act only once the board is stable for one tick
-        st.lastPl = pl;
-        try { scanVariations(); linkSelected(); } catch (e) { log('variations', e.message); }
+        if (!liveBot) {
+          const pl = boardPlacement(findBoard());
+          if (pl && pl === st.lastPl) trackPosition(pl, st.boardPly); // act only once the board is stable for one tick
+          st.lastPl = pl;
+          try { scanVariations(); linkSelected(); } catch (e) { log('variations', e.message); }
+        }
         if (S.showHint) updateHint();
       };
       window.addEventListener('resize', onView);
